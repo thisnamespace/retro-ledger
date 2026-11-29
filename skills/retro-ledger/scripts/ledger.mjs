@@ -16,8 +16,8 @@
 //   writes    four files, all inside .retro/ in this repository. One is an
 //             append-only audit log of every command that changed something
 //             or printed session text.
-//   stores    counts and the agent's own description of each change. Never
-//             the text of a session.
+//   stores    counts, the agent's own description of each change, and the
+//             user's decisions with their reasons. Never the text of a session.
 //   prints    counts, commit subjects and file names. Text from sessions is
 //             printed only for the options the user has switched on with
 //             `setup --share`, and every option is off to begin with.
