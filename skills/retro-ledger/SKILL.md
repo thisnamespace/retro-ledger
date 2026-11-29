@@ -5,7 +5,7 @@ description: Run a retrospective that keeps score. Reviews recent agent sessions
 
 # Retro ledger
 
-A retro that only adds rules makes the instructions longer, not better. This one records every change it makes with a signal it can count, and comes back later to see whether the count moved. Rules that changed nothing get deleted.
+A retro that only adds rules makes the instructions longer. This one records every change it makes with a signal it can count, and comes back later to see whether the count moved. Rules that changed nothing get deleted.
 
 It does not depend on which coding tool is in use. Git history always works. Session history is read from whatever `setup` finds on the machine, and the conversation you are in now counts as evidence too.
 
@@ -17,12 +17,12 @@ Add `--agent "<tool> / <model>"` to every command, for example `--agent "Claude 
 
 The scripts make no network connection, write only inside `.retro/`, and run nothing except `git log`, plus `deja` if the user has enabled that source. Keep the whole retro to that standard:
 
-1. **Say what will happen before the first run.** Tell the user that you will look for session history on this machine, that the scripts send nothing anywhere, that you will see counts only, and that every run is logged on this machine so they can check afterwards what happened. `node LEDGER disclosure` prints every place the scripts look, read and write; show it whenever the user asks what the skill does.
-2. **Read session history only through `LEDGER`.** Do not open session files yourself.
-3. **Use no web, MCP or other network tool during a retro.**
-4. **Session text is shared only for the options the user has switched on.** Every option starts off, and with all of them off nothing from a past session is shown to you. Section 0 says how to offer them. Never switch one on without a clear yes.
-5. **Never copy session text anywhere.** Not into the ledger, a commit message, a pull request or a file. Describe each friction in your own words; `add` rejects text copied from a session.
-6. **Answer questions about the past from the log.** When the user asks what the skill has done, what it shared or what it cost, run `node LEDGER log` and report from it. `--command evidence` narrows it to the runs that printed session text. Do not answer from memory.
+1. Say what will happen before the first run. Tell the user that you will look for session history on this machine, that the scripts send nothing anywhere, that you will see counts only, and that every run is logged on this machine so they can check afterwards what happened. `node LEDGER disclosure` prints every place the scripts look, read and write; show it whenever the user asks what the skill does.
+2. Read session history only through `LEDGER`. Do not open session files yourself.
+3. Use no web, MCP or other network tool during a retro.
+4. Session text is shared only for the options the user has switched on. Every option starts off, and with all of them off nothing from a past session is shown to you. Section 0 says how to offer them. Never switch one on without a clear yes.
+5. Never copy session text into the ledger, a commit message, a pull request or a file. Describe each friction in your own words; `add` rejects text copied from a session.
+6. Answer questions about the past from the log. When the user asks what the skill has done, what it shared or what it cost, run `node LEDGER log` and report from it. `--command evidence` narrows it to the runs that printed session text. Do not answer from memory.
 
 ## 0. Set up
 
@@ -132,18 +132,18 @@ Whatever the tool, add what you saw in the current conversation: it is the one s
 
 Each proposal has three parts:
 
-1. **The friction**, in one sentence, with its evidence: commit hashes or quoted corrections.
-2. **The change**: the file and the exact text to add, edit or delete.
-3. **The signal** that will show whether it worked.
+1. The friction, in one sentence, with its evidence: commit hashes or quoted corrections.
+2. The change: the file and the exact text to add, edit or delete.
+3. The signal that will show whether it worked.
 
 Rules for proposals:
 
-- No evidence, no proposal. Leave out general advice such as "add linting" unless the evidence points at it.
+- Make no proposal without evidence. Leave out general advice such as "add linting" unless the evidence points at it.
 - Where the mistake is mechanical, propose a check (a test, a lint rule, a hook) in place of an instruction.
 - Prefer editing or deleting an existing rule to adding a new one.
 - One friction gets one change.
 - Follow `lessons.guidance`. Do not propose again anything in `lessons.declined` or `lessons.removed` unless the evidence has clearly changed, and say so if you do.
-- A playbook candidate may be one of your three. Say that it is a known pattern, name its source with the link, and give the `matched` count that brought it up. It is a suggestion to test, not established fact: it needs the user's approval and gets scored like any other change.
+- A playbook candidate may be one of your three. Say that it is a known pattern, name its source with the link, and give the `matched` count that brought it up. Present it as a suggestion to test: it needs the user's approval and gets scored like any other change.
 
 Pick the signal from this table:
 
@@ -184,8 +184,8 @@ node LEDGER decline --friction "Test runs are slow" \
 
 Summarise their reason in your own words if they gave one. Do not press for one. Add `--playbook <id>` if it was a playbook candidate.
 
-## Limits to be honest about
+## Limits to tell the user about
 
-- A verdict compares before with after. It is not a controlled test, and other things changed in between.
+- A verdict compares before with after, with no control group, and other things changed in between.
 - Session history is read only from the tools `setup` lists. For any other tool, git and the current conversation are the evidence.
 - The privacy guarantees cover the scripts. You, the agent, are part of a conversation that your provider processes, which is why the rules above limit what reaches you.
