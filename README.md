@@ -101,7 +101,7 @@ What the scripts do, in full:
 |---|---|
 | Network | None. No network module is imported and nothing is fetched |
 | Programs run | `git log`, which only reads. And `deja`, only if you installed it and enabled that source |
-| Reads | The repository's git history, `.retro/`, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
+| Reads | The repository's git history, `.retro/`, the files the ledger names (to find each rule's line), and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
 | Writes | Three files, all in `.retro/`: `ledger.json`, `local.json`, `.gitignore` |
 | Stores | Counts, dates and the agent's description of each change. Never the text of a session |
 | Shows the agent | Counts, commit subjects and file names. Session text only for the options you switch on |
@@ -145,7 +145,32 @@ node skills/retro-ledger/scripts/ledger.mjs disclosure   # every place it looks,
 npm test                                                 # includes the privacy tests
 ```
 
-The scripts are two files and about 650 lines, with no dependencies. They work with the network switched off.
+The scripts are two files and about 700 lines, with no dependencies. They work with the network switched off.
+
+## Building on the ledger
+
+`.retro/ledger.json` is meant to be read by other tools: an editor panel, a CI job, a dashboard. Two things make that safe to rely on.
+
+**A published schema.** [`skills/retro-ledger/ledger.schema.json`](skills/retro-ledger/ledger.schema.json) describes the file. Within a `version`, changes are additive only: new optional fields may appear, and existing ones keep their names, types and meanings. A breaking change raises `version`. Check it first and ignore fields you do not know. A test validates every ledger the scripts write against the schema.
+
+**A read-only command.** `status` prints the whole ledger as it stands today and writes nothing, so a viewer can call it as often as it likes:
+
+```sh
+node skills/retro-ledger/scripts/ledger.mjs status
+```
+
+For each entry it gives the stored fields plus:
+
+| Field | Meaning |
+|---|---|
+| `due` | Whether it has reached its review date |
+| `current` | The verdict `check` would give today, with the counts behind it. `null` once an entry is kept or removed |
+| `lastCheck` | The most recent verdict actually recorded, or `null` |
+| `location` | `{ file, line }` for the rule, found by searching the file for the entry's anchor text. `line` is `null` if that text is gone, and `location` is `null` if no anchor was recorded |
+
+A `summary` counts entries by state and by current verdict.
+
+If you build a viewer, keep it read-only. Changes go through `add`, `check` and `resolve`, which is what keeps the privacy guarantees in one place. Reading the ledger involves no model, so it costs no tokens.
 
 ## Limits
 
