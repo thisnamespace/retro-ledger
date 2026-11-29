@@ -8,7 +8,7 @@ Retro skills read a coding session and suggest changes to `CLAUDE.md`, `AGENTS.m
 
 ## Status
 
-Early. The ledger, verdicts and git signals are tested, including against real git history. The session readers are tested against fixtures and have not yet been run on real session files, so expect rough edges there. `setup` tells you plainly when a source cannot be read.
+Early. The ledger, verdicts and git signals are tested, including against a real repository's history. The session readers have only been tested against fixtures, not real session files, so expect rough edges there. `setup` says so when it cannot read a source.
 
 ## Install
 
@@ -55,7 +55,7 @@ Git signals can be limited to a path with a glob such as `src/**`.
 
 ## What it reads
 
-Git history always, through `git log`. That alone is enough for the commit signals, whatever tool you use.
+It always reads git history, through `git log`. That is enough for the commit signals, whatever tool you use.
 
 Session history from each tool it can find for this project:
 
@@ -114,7 +114,7 @@ By default the agent is told how often things went wrong, not what was said. Thr
 
 | Option | Shares | Improves | Ceiling |
 |---|---|---|---|
-| `corrections` | What you typed when you redirected the agent | It sees what it got wrong, not just how often | 20 items of 160 characters, about 1,200 tokens |
+| `corrections` | What you typed when you redirected the agent | It sees what it got wrong as well as how often | 20 items of 160 characters, about 1,200 tokens |
 | `requests` | The first thing you asked for in each session | It knows what kind of work the friction happened in | 20 items of 200 characters, about 1,400 tokens |
 | `errors` | The first lines of output from failed tool calls, which can include file paths and fragments of code | It can spot the same failure recurring | 20 items of 200 characters, about 1,400 tokens |
 
@@ -122,7 +122,7 @@ Anything you switch on is printed into the conversation, so it goes to the model
 
 `setup` shows an estimate per option based on your last 14 days of sessions, and every report states roughly how many tokens it cost and how much of that was session text. Token figures are a rule of thumb of 4 characters per token.
 
-Credentials and email addresses are removed from shared text on a best-effort basis.
+Shared text has credentials and email addresses removed by pattern matching. That catches private keys, common token formats such as GitHub and npm tokens, long random-looking strings and email addresses. A password that looks like an ordinary word gets through.
 
 ```sh
 node skills/retro-ledger/scripts/ledger.mjs setup --share corrections,errors
@@ -147,16 +147,16 @@ The totals include how many items of each kind have been shared since the log be
 
 How it behaves:
 
-- **Written first.** A command's line is written before its output is printed or its changes are saved. If the log cannot be written, the command stops and shows nothing.
-- **Read-only commands are not logged.** `status`, `lessons`, `disclosure`, `list` and `log` write nothing, so a viewer can call them freely.
-- **Local only.** It describes what this machine shared, so it is ignored by git. Your decisions are already shared through the ledger.
-- **Published shape.** Each line follows [`audit.schema.json`](skills/retro-ledger/audit.schema.json), so a viewer can show it.
+- A command's line is written before its output is printed or its changes are saved. If the log cannot be written, the command stops and shows nothing.
+- `status`, `lessons`, `disclosure`, `list` and `log` only read, so they are not logged and a viewer can call them freely.
+- The log describes what this machine shared, so git ignores it. Your decisions are already shared through the ledger.
+- Each line follows [`audit.schema.json`](skills/retro-ledger/audit.schema.json), so a viewer can show it.
 
 What it cannot do:
 
-- **It covers the scripts, not the agent.** Anything the agent does outside them, such as reading a file itself, is not logged. The skill's instructions forbid that during a retro, but code cannot enforce it.
-- **The model is as reported.** The scripts cannot tell which model is running, so they store what the agent says and mark it `agentVerified: false`.
-- **It is not tamper-proof.** It is a plain file you can edit or delete. It tells you what happened; it does not prove it to anyone else.
+- It only covers the scripts. Anything the agent does outside them, such as reading a file itself, is not logged. The skill's instructions forbid that during a retro, but code cannot enforce it.
+- The scripts cannot tell which model is running, so they store what the agent says and mark it `agentVerified: false`.
+- It is a plain file you can edit or delete. It shows you what happened, and proves nothing to anyone else.
 
 ### What this cannot promise
 
@@ -175,9 +175,9 @@ The scripts are two files and about 900 lines, with no dependencies. They work w
 
 ## How it gets better over time
 
-**It remembers your decisions.** Every proposal you accept, turn down, keep or remove is recorded in the ledger, with your reason if you gave one. A proposal you declined is not suggested again unless the evidence has clearly changed.
+Every proposal you accept, turn down, keep or remove is recorded in the ledger, with your reason if you gave one. A proposal you declined is not suggested again unless the evidence has clearly changed.
 
-**It learns what works in your repository.** Each change is tagged as an instruction, a check, a removal or something else. Once three or more of a kind have been scored, the agent is told how they fared, for example "checks have helped 3 of 3 times here" or "instructions have made no difference 3 of 3 times", and leans its proposals accordingly.
+Each change is also tagged as an instruction, a check, a removal or something else. Once three or more of a kind have been scored, the agent is told how they fared, for example "checks have helped 3 of 3 times here" or "instructions have made no difference 3 of 3 times", and leans its proposals accordingly.
 
 All of this lives in `.retro/ledger.json` in your repository. Commit it and your team shares the same memory. Nothing is pooled across users or sent anywhere.
 
@@ -191,7 +191,7 @@ node skills/retro-ledger/scripts/ledger.mjs lessons   # what it has learned here
 
 An entry is offered only when your repository's own evidence matches it, and it is offered once: not again after you adopt or decline it. It always comes with its source. It is a suggestion to test, so once adopted it is scored like any other change.
 
-Entries go stale. One that nobody has reviewed for 183 days is no longer offered, so an unmaintained playbook goes quiet instead of going wrong.
+An entry that nobody has reviewed for 183 days is no longer offered. If nobody maintains the playbook, it stops making suggestions.
 
 ### Contributing a playbook entry
 
@@ -207,11 +207,11 @@ Keep the list short. An entry that has earned a verdict somewhere is worth more 
 
 ## Building on the ledger
 
-`.retro/ledger.json` is meant to be read by other tools: an editor panel, a CI job, a dashboard. Two things make that safe to rely on.
+Other tools can read `.retro/ledger.json`. [Retro Ledger for VS Code](https://github.com/thisnamespace/retro-ledger-vscode) shows it in the editor, and a CI job could post verdicts on pull requests.
 
-**A published schema.** [`skills/retro-ledger/ledger.schema.json`](skills/retro-ledger/ledger.schema.json) describes the file. Within a `version`, changes are additive only: new optional fields may appear, and existing ones keep their names, types and meanings. A breaking change raises `version`. Check it first and ignore fields you do not know. A test validates every ledger the scripts write against the schema.
+[`skills/retro-ledger/ledger.schema.json`](skills/retro-ledger/ledger.schema.json) describes the file. Within a `version`, changes are additive only: new optional fields may appear, and existing ones keep their names, types and meanings. A breaking change raises `version`. Check it first and ignore fields you do not know. A test validates every ledger the scripts write against the schema.
 
-**A read-only command.** `status` prints the whole ledger as it stands today and writes nothing, so a viewer can call it as often as it likes:
+`status` prints the whole ledger as it stands today and writes nothing, so a viewer can call it as often as it likes:
 
 ```sh
 node skills/retro-ledger/scripts/ledger.mjs status
