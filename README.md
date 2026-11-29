@@ -1,1 +1,171 @@
 # retro-ledger
+
+An agent skill for retrospectives that keep score.
+
+Retro skills read a coding session and suggest changes to `CLAUDE.md`, `AGENTS.md` or your checks. Almost none of them come back to find out whether a suggestion worked, so the instructions grow and nobody knows which lines earn their place.
+
+`retro-ledger` records each change it makes alongside a signal it can count in your git history or session transcripts. On a later run it counts again and tells you which changes helped, which did nothing, and which rules to delete.
+
+## Status
+
+Early. The ledger, verdicts and git signals are tested, including against real git history. The session readers are tested against fixtures and have not yet been run on real session files, so expect rough edges there. `setup` tells you plainly when a source cannot be read.
+
+## Install
+
+```sh
+npx skills add thisnamespace/retro-ledger
+```
+
+Or copy `skills/retro-ledger` into `.claude/skills/` or `.github/skills/` in your repository. It follows the Agent Skills standard, so the same folder works in Claude Code, in VS Code with GitHub Copilot, and in other agents that load skills.
+
+Needs Node 18 or later and git. No dependencies, and nothing to configure: the first run works out which tools you use.
+
+## Use
+
+Ask your agent for a retro, or type `/retro-ledger`. On the first run it looks for session history on your machine, tells you what it will use, and asks once whether you want to share more context with it. Then each run has four steps:
+
+1. Score the changes that are due for review.
+2. Gather evidence from the last 14 days of commits and sessions.
+3. Propose at most three changes, each with the evidence behind it and the signal that will judge it.
+4. Apply the ones you approve and record them in `.retro/ledger.json`.
+
+## Verdicts
+
+| Verdict | Meaning |
+|---|---|
+| `helped` | The signal fell to half its earlier rate or less |
+| `no-effect` | The signal is at 90% of its earlier rate or more |
+| `inconclusive` | Somewhere in between |
+| `too-early` | Fewer than 10 commits or 5 sessions since the change |
+| `untestable` | The problem never appeared in the 30 days before the change |
+
+A baseline of fewer than 3 occurrences is marked low confidence.
+
+## Signals
+
+| Signal | What it counts |
+|---|---|
+| `commit-message` | Commits whose subject matches a pattern, for example `typo` |
+| `revert` | Reverts |
+| `rework` | Commits that touch a file again within 24 hours |
+| `transcript` | Sessions where something you typed matches a pattern |
+| `manual` | Nothing. You are asked later |
+
+Git signals can be limited to a path with a glob such as `src/**`.
+
+## What it reads
+
+Git history always, through `git log`. That alone is enough for the commit signals, whatever tool you use.
+
+Session history from each tool it can find for this project:
+
+| Tool | Where | Status |
+|---|---|---|
+| Claude Code | `~/.claude/projects/` | Tested against fixtures |
+| GitHub Copilot Chat in VS Code, Insiders and VSCodium | `workspaceStorage/<id>/` in the editor's user data folder | Written from published notes on the format. Not yet checked against real files |
+| Many more, through [deja](https://github.com/vshulcz/deja-vu), if you have it installed and enable it | deja's own index | Off by default. Written against deja's published JSON contract (version 2) and tested with a stand-in. Not yet run against the real program |
+
+The agent also uses the conversation it is in, so a tool with no reader still gets a retro.
+
+If a tool changes its format, `setup` reports that source as `unreadable` and skips it instead of counting zero. To leave a source out yourself:
+
+```sh
+node skills/retro-ledger/scripts/ledger.mjs setup --disable copilot-vscode
+```
+
+A source you switch off is not looked for or read at all. Which sources were found, and your choices, are kept in `.retro/local.json`, which is ignored by git because it differs per machine.
+
+### deja, for everything else
+
+[deja](https://github.com/vshulcz/deja-vu) is a separate open-source program that indexes the session history of several dozen coding tools. If it is installed, `retro-ledger` can ask it for this project's sessions, which covers tools that have no reader here.
+
+It is off until you enable it, and it is never run before that:
+
+```sh
+node skills/retro-ledger/scripts/ledger.mjs setup --enable deja
+```
+
+Know what you are switching on. deja is someone else's program. It keeps its own index outside your repository, and by default it checks for new releases online. `retro-ledger` runs it with those checks switched off (`DEJA_OFFLINE=1`), but the guarantees in the Privacy section describe `retro-ledger`'s own scripts and do not extend to deja. Read deja's own documentation before relying on it.
+
+A session that both deja and a built-in reader report is counted once.
+
+### Adding a tool
+
+A source is one object in `scripts/sources.mjs` with three functions: `locate` the project's history, list its `files`, and `read` one file into `{ start, human, errors, interruptions, toolErrors }`. The two built-in ones are about 40 lines each.
+
+## Privacy
+
+What the scripts do, in full:
+
+| | |
+|---|---|
+| Network | None. No network module is imported and nothing is fetched |
+| Programs run | `git log`, which only reads. And `deja`, only if you installed it and enabled that source |
+| Reads | The repository's git history, `.retro/`, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
+| Writes | Three files, all in `.retro/`: `ledger.json`, `local.json`, `.gitignore` |
+| Stores | Counts, dates and the agent's description of each change. Never the text of a session |
+| Shows the agent | Counts, commit subjects and file names. Session text only for the options you switch on |
+
+Each row is enforced by tests in `test/privacy.test.mjs` and `test/deja.test.mjs`. The tests read the source for network code and child processes, run every command against a fake home folder and compare the file system before and after, and search the output and written files for the fixture's session text.
+
+### Optional context
+
+By default the agent is told how often things went wrong, not what was said. Three options let you give it more to work with. Each is off until you switch it on, and the agent asks once, on the first run.
+
+| Option | Shares | Improves | Ceiling |
+|---|---|---|---|
+| `corrections` | What you typed when you redirected the agent | It sees what it got wrong, not just how often | 20 items of 160 characters, about 1,200 tokens |
+| `requests` | The first thing you asked for in each session | It knows what kind of work the friction happened in | 20 items of 200 characters, about 1,400 tokens |
+| `errors` | The first lines of output from failed tool calls, which can include file paths and fragments of code | It can spot the same failure recurring | 20 items of 200 characters, about 1,400 tokens |
+
+Anything you switch on is printed into the conversation, so it goes to the model running that conversation and uses some of your tokens. The skill does not choose a model and has no model setting: it is whichever one you have selected in your tool. When the agent asks, it names the tool and model it is running as, if it knows. Your choice is saved per repository on your machine, so if you later switch model or tool, the same text goes to the new one.
+
+`setup` shows an estimate per option based on your last 14 days of sessions, and every report states roughly how many tokens it cost and how much of that was session text. Token figures are a rule of thumb of 4 characters per token.
+
+Credentials and email addresses are removed from shared text on a best-effort basis.
+
+```sh
+node skills/retro-ledger/scripts/ledger.mjs setup --share corrections,errors
+node skills/retro-ledger/scripts/ledger.mjs setup --unshare errors
+node skills/retro-ledger/scripts/ledger.mjs setup --share none
+```
+
+The agent is instructed never to switch an option on without a clear yes, and never to copy session text into the ledger, a commit or a file. `add` rejects a description that contains text copied from a session.
+
+### What this cannot promise
+
+The skill runs inside an AI agent, and the conversation with that agent is processed by its provider as usual. The scripts send nothing, but what they print becomes part of that conversation. With every option off, that is counts plus commit subjects and file names the agent could already read in the repository. With an option on, it includes that option's text, which may come from sessions you had with a different tool.
+
+The instructions also tell the agent to use no network tools during a retro. That part is an instruction, not something code can enforce.
+
+### Check it yourself
+
+```sh
+node skills/retro-ledger/scripts/ledger.mjs disclosure   # every place it looks, reads and writes, on your machine
+npm test                                                 # includes the privacy tests
+```
+
+The scripts are two files and about 650 lines, with no dependencies. They work with the network switched off.
+
+## Limits
+
+- A verdict is a before-and-after comparison. Other things changed between the two windows, so treat it as evidence, not proof.
+- Only two tools have built-in readers so far. Others need deja, or fall back to git and the current conversation.
+- deja names a project by the last two segments of its folder. Two projects on one machine with the same last two segments would be read as one.
+- Small repositories take a while to reach 10 commits after a change.
+
+## Background
+
+Treude and Baltes, "How Do Coding-Agent Harnesses Self-Evolve?" (arXiv:2610.34938), studied what happens to the suggestions an agent makes when it reviews its own sessions.
+
+## Development
+
+```sh
+npm test
+```
+
+The tests build a throwaway git repository with scripted commit dates and a fake home directory holding session fixtures for each tool.
+
+## Licence
+
+MIT

@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+// retro-ledger: records each change adopted after a retro together with a
+// measurable signal, then checks later whether the signal moved.
+// Node 18+, no dependencies. Reads git history plus whatever agent session
+// history sources.mjs can find on this machine.
+//
+// What this program does, in full (test/privacy.test.mjs enforces each line):
+//   network   none. No network module is imported and nothing is fetched.
+//   runs      one program, `git log`, which only reads. A second, `deja`, is
+//             run only if the user installed it and enabled that source.
+//   reads     this repository's git history, .retro/, and the session
+//             history folders that `disclosure` lists. To find them it also
+//             reads the workspace.json index files in VS Code's storage.
+//   writes    three files, all inside .retro/ in this repository.
+//   stores    counts and the agent's own description of each change. Never
+//             the text of a session.
+//   prints    counts, commit subjects and file names. Text from sessions is
+//             printed only for the options the user has switched on with
+//             `setup --share`, and every option is off to begin with.
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SOURCES, context, detect, probes, readSessions, summarise } from './sources.mjs';
+
+const DAY = 86_400_000;
+const MIN_COMMITS = 10; // fewer than this after a change is too little to judge
+const MIN_SESSIONS = 5;
+
+// Default pattern for commits that clean up after an earlier one.
+export const FIXUP = /^(fixup!|squash!)|\b(oops|typo|forgot|fix (lint|build|tests?|ci|types?)|try again|actually fix)\b/i;
+// Human messages that usually mean the agent went the wrong way.
+export const CORRECTION = /^(no[,.! ]|nope\b|stop\b|wait\b|undo\b|revert\b|that'?s (wrong|not)|not what|i (said|told|asked)|don'?t\b|why did you)/i;
+
+export function globToRegExp(glob) {
+  const body = glob
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\/?/g, '\u0000')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\u0000/g, '.*');
+  return new RegExp(`^${body}$`);
+}
+
+const touches = (commit, pathRe) => !pathRe || commit.files.some((f) => pathRe.test(f));
+
+export function gitCommits(repo, from, to) {
+  const out = execFileSync(
+    'git',
+    ['-C', repo, 'log', '--no-merges', `--since=${from.toISOString()}`, `--until=${to.toISOString()}`,
+      '--name-only', '--pretty=format:%x1e%H%x1f%cI%x1f%s%x1f%b%x1d'],
+    { encoding: 'utf8', maxBuffer: 1 << 28 }
+  );
+  return out.split('\x1e').slice(1).map((record) => {
+    const [head, files = ''] = record.split('\x1d');
+    const [hash, date, subject, body = ''] = head.split('\x1f');
+    return { hash, date: new Date(date), subject, body, files: files.split('\n').map((s) => s.trim()).filter(Boolean) };
+  }).reverse(); // oldest first
+}
+
+export const isRevert = (c) => /^Revert\b/i.test(c.subject) || /This reverts commit/.test(c.body);
+
+// Commits that touch a file again within `hours` of an earlier commit to it.
+export function followUps(commits, hours, pathRe) {
+  const last = new Map();
+  const hits = [];
+  for (const c of commits) {
+    const files = c.files.filter((f) => !pathRe || pathRe.test(f));
+    const again = files.filter((f) => last.has(f) && c.date - last.get(f) <= hours * 3_600_000);
+    if (again.length) hits.push({ commit: c, files: again });
+    for (const f of files) last.set(f, c.date);
+  }
+  return hits;
+}
+
+// Returns { count, total, unit }. The rate that gets compared is count / total.
+export function measure(signal, from, to, ctx) {
+  const pathRe = signal.path ? globToRegExp(signal.path) : null;
+  if (signal.type === 'transcript') {
+    const { sessions } = readSessions(ctx.sources, from, to, loadLocal(ctx.repo));
+    const re = new RegExp(signal.pattern, 'i');
+    return { count: sessions.filter((s) => s.human.some((m) => re.test(m))).length, total: sessions.length, unit: 'sessions' };
+  }
+  const commits = gitCommits(ctx.repo, from, to);
+  const scoped = commits.filter((c) => touches(c, pathRe));
+  let count;
+  if (signal.type === 'revert') count = scoped.filter(isRevert).length;
+  else if (signal.type === 'commit-message') count = scoped.filter((c) => new RegExp(signal.pattern, 'i').test(c.subject)).length;
+  else if (signal.type === 'rework') count = followUps(commits, signal.hours ?? 24, pathRe).length;
+  else throw new Error(`Unknown signal type: ${signal.type}`);
+  return { count, total: scoped.length, unit: 'commits' };
+}
+
+// A before/after comparison, not a controlled test: other things changed too.
+export function verdict(signal, baseline, after) {
+  if (signal.type === 'manual') return { verdict: 'manual', why: 'No measurable signal was recorded. Ask the user whether it helped.' };
+  if (baseline.count === 0) return { verdict: 'untestable', why: 'The problem never showed up in the baseline window, so there is nothing to compare against.' };
+  const min = after.unit === 'sessions' ? MIN_SESSIONS : MIN_COMMITS;
+  if (after.total < min) return { verdict: 'too-early', why: `Only ${after.total} ${after.unit} since the change; need ${min}.` };
+  const before = baseline.count / baseline.total;
+  const now = after.count / after.total;
+  const confidence = baseline.count < 3 ? 'low' : 'medium';
+  const pct = (r) => `${Math.round(r * 100)}%`;
+  const why = `${baseline.count} of ${baseline.total} ${baseline.unit} before (${pct(before)}), ${after.count} of ${after.total} after (${pct(now)}).`;
+  if (now <= before * 0.5) return { verdict: 'helped', confidence, why };
+  if (now >= before * 0.9) return { verdict: 'no-effect', confidence, why };
+  return { verdict: 'inconclusive', confidence, why };
+}
+
+const ledgerPath = (repo) => path.join(repo, '.retro', 'ledger.json');
+export function loadLedger(repo) {
+  const file = ledgerPath(repo);
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { version: 1, entries: [] };
+}
+function saveLedger(repo, ledger) {
+  fs.mkdirSync(path.dirname(ledgerPath(repo)), { recursive: true });
+  fs.writeFileSync(ledgerPath(repo), JSON.stringify(ledger, null, 2) + '\n');
+}
+const day = (d) => d.toISOString().slice(0, 10);
+
+// Per-machine settings. Kept out of git by .retro/.gitignore, because which
+// tools are installed differs from one person's computer to the next.
+const localPath = (repo) => path.join(repo, '.retro', 'local.json');
+export function loadLocal(repo) {
+  const saved = fs.existsSync(localPath(repo)) ? JSON.parse(fs.readFileSync(localPath(repo), 'utf8')) : {};
+  const share = Object.fromEntries(Object.keys(OPTIONS).map((id) => [id, saved.share?.[id] === true]));
+  return { disabled: saved.disabled ?? [], enabled: saved.enabled ?? [], share, offered: saved.offered === true };
+}
+
+// Optional context. Each option prints text from past sessions for the agent,
+// which makes its suggestions better informed. All are off until the user
+// switches them on, because whatever is printed goes to the model enabled in
+// the user's tool and counts towards their token usage.
+export const OPTIONS = {
+  corrections: {
+    shares: 'What you typed when you redirected the agent, such as "no, use the existing component".',
+    improves: 'The agent sees what it got wrong, not just how often.',
+    limit: 20, chars: 160,
+    pick: (sessions) => sessions.flatMap((s) => s.human.filter((m) => CORRECTION.test(m)).map((text) => ({ source: s.source, session: s.id, text }))),
+  },
+  requests: {
+    shares: 'The first thing you asked for in each session.',
+    improves: 'The agent knows what kind of work the friction happened in.',
+    limit: 20, chars: 200,
+    pick: (sessions) => sessions.filter((s) => s.human.length).map((s) => ({ source: s.source, session: s.id, text: s.human[0] })),
+  },
+  errors: {
+    shares: 'The first lines of output from tool calls that failed. This can include file paths and fragments of code.',
+    improves: 'The agent can spot the same command or tool failing again and again.',
+    limit: 20, chars: 200,
+    pick: (sessions) => sessions.flatMap((s) => s.errors.map((text) => ({ source: s.source, session: s.id, text }))),
+  },
+};
+const tokens = (value) => Math.ceil(JSON.stringify(value).length / 4); // a rough rule of thumb, not a tokenizer
+const excerpt = (id, sessions) => OPTIONS[id].pick(sessions).slice(0, OPTIONS[id].limit).map((item) => ({ ...item, text: redact(item.text.slice(0, OPTIONS[id].chars)) }));
+
+// Best-effort removal of credentials and addresses from text before it is printed.
+const SECRETS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  /\b(gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|npm_)[A-Za-z0-9_-]{12,}/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g,
+  /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g,
+  /\b[A-Za-z0-9+/_-]{32,}={0,2}/g,
+];
+export const redact = (text) => SECRETS.reduce((out, re) => out.replace(re, '[redacted]'), text);
+
+// A plain account of what the program touches on this machine, for the agent
+// to show the user. Built from the same code paths the other commands use.
+export function disclosure(ctx) {
+  const local = loadLocal(ctx.repo);
+  const found = summarise(detect(ctx.sources, local));
+  return {
+    network: 'None. The scripts import no network module and fetch nothing. A test fails if that changes.',
+    runs: [
+      'git log (read-only), on this repository',
+      ...found.filter((x) => x.optIn && x.enabled).map((x) => `${x.locations[0] ?? x.id}, because you enabled the "${x.id}" source. ${x.about}`),
+    ],
+    reads: [
+      `${ctx.sources.repo} (git history, through git log)`,
+      `${path.join(ctx.sources.repo, '.retro')} (its own files)`,
+      ...found.filter((x) => !x.optIn).flatMap((x) => x.locations.map((dir) => `${dir} (${x.label} sessions)`)),
+    ],
+    looksFor: probes(ctx.sources),
+    writes: ['ledger.json', 'local.json', '.gitignore'].map((name) => path.join(ctx.sources.repo, '.retro', name)),
+    stores: 'Counts, dates, and the description of each change. Never the text of a session. local.json also lists where session history was found, and is ignored by git.',
+    printsToTheAgent: [
+      'Counts, commit subjects and file names.',
+      ...Object.entries(OPTIONS).filter(([id]) => local.share[id]).map(([id, o]) => `${id}: ${o.shares} Up to ${o.limit} items of ${o.chars} characters, with credentials and addresses removed.`),
+      ...(Object.values(local.share).some(Boolean) ? [] : ['No text from any session. Every sharing option is off.']),
+    ],
+    sharing: Object.fromEntries(Object.keys(OPTIONS).map((id) => [id, local.share[id] ? 'on' : 'off'])),
+    note: 'Whatever is printed becomes part of the conversation with the AI agent running this skill. It goes to the model enabled in that tool and counts towards the user\'s token usage.',
+  };
+}
+
+// Finds the session history on this machine, tries to read it, and remembers
+// which sources the user switched off. Safe to run again at any time.
+export function setup(ctx, today, { disable, enable, share, unshare } = {}) {
+  const local = loadLocal(ctx.repo);
+  const ids = (value) => {
+    const names = value === 'all' ? Object.keys(OPTIONS) : value === 'none' || !value ? [] : String(value).split(',').map((x) => x.trim());
+    for (const name of names) if (!OPTIONS[name]) throw new Error(`Unknown option "${name}". Choose from: ${Object.keys(OPTIONS).join(', ')}, all, none`);
+    return names;
+  };
+  const sharing = share === 'none' ? Object.fromEntries(Object.keys(OPTIONS).map((id) => [id, false])) : { ...local.share };
+  for (const id of ids(share)) sharing[id] = true;
+  for (const id of ids(unshare)) sharing[id] = false;
+  // Once the user has answered, with yes or no, they are not asked again.
+  const offered = local.offered || share !== undefined || unshare !== undefined;
+  const disabled = new Set(local.disabled);
+  const enabled = new Set(local.enabled);
+  // Built-in readers are on unless switched off. Opt-in sources are off unless switched on.
+  const toggle = (value, on) => {
+    for (const id of String(value ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+      const source = SOURCES.find((x) => x.id === id);
+      if (!source) throw new Error(`Unknown source "${id}". Choose from: ${SOURCES.map((x) => x.id).join(', ')}`);
+      if (source.optIn) enabled[on ? 'add' : 'delete'](id);
+      else disabled[on ? 'delete' : 'add'](id);
+    }
+  };
+  toggle(enable, true);
+  toggle(disable, false);
+  const prefs = { disabled: [...disabled], enabled: [...enabled] };
+  const sources = summarise(detect(ctx.sources, prefs));
+  fs.mkdirSync(path.dirname(localPath(ctx.repo)), { recursive: true });
+  fs.writeFileSync(path.join(ctx.repo, '.retro', '.gitignore'), 'local.json\n');
+  fs.writeFileSync(localPath(ctx.repo), JSON.stringify({ checked: day(today), ...prefs, share: sharing, offered, sources }, null, 2) + '\n');
+  const { sessions } = readSessions(ctx.sources, new Date(today - 14 * DAY), today, prefs);
+  let commits = null;
+  try { commits = gitCommits(ctx.repo, new Date(today - 30 * DAY), today).length; } catch { /* not a git repository */ }
+  return {
+    git: commits === null ? { status: 'not-found', note: 'Not a git repository. Git signals will not work.' } : { status: 'ready', commitsLast30Days: commits },
+    sources,
+    using: sources.filter((x) => x.enabled && x.status === 'ready').map((x) => x.id),
+    options: Object.entries(OPTIONS).map(([id, o]) => ({
+      id,
+      on: sharing[id],
+      shares: o.shares,
+      improves: o.improves,
+      // What switching it on would add to one retro: going by the last 14 days
+      // of sessions (null when there are none to go by), and the ceiling set
+      // by the caps on how many items are shared and how long each can be.
+      approxTokensPerRetro: sessions.length ? tokens(excerpt(id, sessions)) : null,
+      atMostTokens: Math.ceil((o.limit * (o.chars + 80)) / 4),
+    })),
+    offerOptions: !offered,
+    optionsNote: 'Anything switched on is printed into this conversation, so it goes to the model enabled in the user\'s tool and uses some of their tokens. Token figures are rough estimates.',
+    disclosure: disclosure(ctx),
+  };
+}
+
+export function evidence(ctx, from, to) {
+  const commits = gitCommits(ctx.repo, from, to);
+  const brief = (c) => ({ hash: c.hash.slice(0, 7), date: day(c.date), subject: c.subject });
+  const perFile = new Map();
+  for (const c of commits) for (const f of c.files) perFile.set(f, (perFile.get(f) ?? 0) + 1);
+  const reworkPerFile = new Map();
+  for (const hit of followUps(commits, 24)) for (const f of hit.files) reworkPerFile.set(f, (reworkPerFile.get(f) ?? 0) + 1);
+  const top = (map, key) => [...map].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([file, n]) => ({ file, [key]: n }));
+  const local = loadLocal(ctx.repo);
+  const { detected, sessions } = readSessions(ctx.sources, from, to, local);
+  const corrections = OPTIONS.corrections.pick(sessions);
+  const perSource = {};
+  for (const c of corrections) perSource[c.source] = (perSource[c.source] ?? 0) + 1;
+  const shared = Object.fromEntries(Object.keys(OPTIONS).map((id) => [id, local.share[id] ? excerpt(id, sessions) : 'off']));
+  const ledger = loadLedger(ctx.repo);
+  const report = {
+    window: { from: day(from), to: day(to) },
+    git: {
+      commits: commits.length,
+      reverts: commits.filter(isRevert).map(brief),
+      fixups: commits.filter((c) => FIXUP.test(c.subject)).map(brief),
+      reworkedWithin24h: top(reworkPerFile, 'followUps'),
+      mostChanged: top(perFile, 'commits'),
+    },
+    sessions: {
+      sources: summarise(detected).map(({ id, status, enabled, sessions: n }) => ({ id, status, enabled, sessionsFound: n })),
+      inWindow: sessions.length,
+      humanMessages: sessions.reduce((n, s) => n + s.human.length, 0),
+      interruptions: sessions.reduce((n, s) => n + s.interruptions, 0),
+      toolErrors: sessions.reduce((n, s) => n + s.toolErrors, 0),
+      corrections: { count: corrections.length, bySource: perSource },
+      // Text from sessions, only for the options the user has switched on.
+      shared,
+    },
+    ledger: {
+      active: ledger.entries.filter((e) => e.status === 'active').length,
+      due: ledger.entries.filter((e) => e.status === 'active' && e.reviewAfter <= day(to)).map((e) => e.id),
+    },
+  };
+  // How much of the user's token allowance reading this report costs, roughly.
+  const fromSessions = Object.values(shared).filter((v) => v !== 'off');
+  report.size = { approxTokens: tokens(report), ofWhichSessionText: fromSessions.length ? tokens(fromSessions) : 0 };
+  return report;
+}
+
+export function add(ctx, today, opts) {
+  const ledger = loadLedger(ctx.repo);
+  const signal = { type: opts.signal };
+  if (opts.pattern) signal.pattern = opts.pattern;
+  if (opts.path) signal.path = opts.path;
+  if (opts.hours) signal.hours = Number(opts.hours);
+  if (['commit-message', 'transcript'].includes(signal.type) && !signal.pattern) throw new Error(`--pattern is required for ${signal.type}`);
+  const baselineDays = Number(opts['baseline-days'] ?? 30);
+  const baseline = signal.type === 'manual' ? null : measure(signal, new Date(today - baselineDays * DAY), today, ctx);
+  const entry = {
+    id: `R-${String(ledger.entries.length + 1).padStart(3, '0')}`,
+    added: today.toISOString(),
+    friction: opts.friction,
+    change: { file: opts.file, summary: opts.summary },
+    signal,
+    baseline: baseline && { days: baselineDays, ...baseline },
+    reviewAfter: day(new Date(+today + Number(opts['review-days'] ?? 14) * DAY)),
+    checks: [],
+    status: 'active',
+  };
+  if (!entry.friction || !entry.change.file || !entry.change.summary) throw new Error('--friction, --file and --summary are required');
+  // The ledger is committed and shared, so it must not carry what someone typed.
+  const written = `${entry.friction}\n${entry.change.summary}`.toLowerCase();
+  const { sessions } = readSessions(ctx.sources, new Date(0), today, { enabled: loadLocal(ctx.repo).enabled });
+  const quoted = sessions.flatMap((s) => [...s.human, ...s.errors]).find((m) => m.length >= 25 && written.includes(m.slice(0, 80).toLowerCase()));
+  if (quoted) throw new Error('--friction and --summary must describe the problem in your own words. They contain text copied from a session, which the ledger never stores.');
+  ledger.entries.push(entry);
+  saveLedger(ctx.repo, ledger);
+  return entry;
+}
+
+export function check(ctx, today, { id, all } = {}) {
+  const ledger = loadLedger(ctx.repo);
+  const results = [];
+  for (const entry of ledger.entries) {
+    if (entry.status !== 'active') continue;
+    if (id ? entry.id !== id : !all && entry.reviewAfter > day(today)) continue;
+    const after = entry.signal.type === 'manual' ? null : measure(entry.signal, new Date(entry.added), today, ctx);
+    const result = verdict(entry.signal, entry.baseline, after);
+    entry.checks.push({ date: day(today), after, ...result });
+    results.push({ id: entry.id, friction: entry.friction, change: entry.change, ...result });
+  }
+  saveLedger(ctx.repo, ledger);
+  return results;
+}
+
+export function resolve(ctx, id, status) {
+  if (!['kept', 'removed'].includes(status)) throw new Error('--status must be kept or removed');
+  const ledger = loadLedger(ctx.repo);
+  const entry = ledger.entries.find((e) => e.id === id);
+  if (!entry) throw new Error(`No entry ${id}`);
+  entry.status = status;
+  saveLedger(ctx.repo, ledger);
+  return entry;
+}
+
+function parseArgs(argv) {
+  const opts = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    if (!argv[i].startsWith('--')) { opts._.push(argv[i]); continue; }
+    const key = argv[i].slice(2);
+    opts[key] = argv[i + 1] === undefined || argv[i + 1].startsWith('--') ? true : argv[++i];
+  }
+  return opts;
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const repo = opts.repo ?? '.';
+  const ctx = { repo, sources: context(repo) };
+  const today = opts.today ? new Date(opts.today) : new Date();
+  const command = opts._[0];
+  let out;
+  if (command === 'setup') out = setup(ctx, today, { disable: opts.disable, enable: opts.enable, share: opts.share, unshare: opts.unshare });
+  else if (command === 'disclosure') out = disclosure(ctx);
+  else if (command === 'evidence') out = evidence(ctx, new Date(today - Number(opts.days ?? 14) * DAY), today);
+  else if (command === 'add') out = add(ctx, today, opts);
+  else if (command === 'check') out = check(ctx, today, { id: opts.id, all: opts.all });
+  else if (command === 'resolve') out = resolve(ctx, opts.id, opts.status);
+  else if (command === 'list') out = loadLedger(repo).entries;
+  else {
+    console.error('Usage: ledger.mjs <setup|disclosure|evidence|add|check|resolve|list> [--repo .] [--days 14] [--today YYYY-MM-DD]');
+    process.exit(2);
+  }
+  console.log(JSON.stringify(out, null, 2));
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main(); } catch (error) { console.error(`error: ${error.message}`); process.exit(1); }
+}
