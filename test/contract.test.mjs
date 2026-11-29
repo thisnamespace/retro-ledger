@@ -7,29 +7,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { add, check, resolve, status, locate, loadLedger } from '../skills/retro-ledger/scripts/ledger.mjs';
-import { SCRIPT, at, history, ctxFor, claudeHome } from './helpers.mjs';
+import { SCRIPT, at, history, ctxFor, claudeHome, validate as check_ } from './helpers.mjs';
 
 const SCHEMA = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../skills/retro-ledger/ledger.schema.json', import.meta.url)), 'utf8'));
 
-// Enough of JSON Schema to check the ledger: the keywords the schema file uses.
-function validate(value, schema, where = 'ledger', root = SCHEMA) {
-  if (schema.$ref) return validate(value, root.$defs[schema.$ref.split('/').pop()], where, root);
-  if (schema.anyOf) {
-    const attempts = schema.anyOf.map((s) => validate(value, s, where, root));
-    return attempts.some((errors) => !errors.length) ? [] : [`${where}: matches none of the allowed shapes`];
-  }
-  const errors = [];
-  const type = value === null ? 'null' : Array.isArray(value) ? 'array' : Number.isInteger(value) ? 'integer' : typeof value;
-  if (schema.type && schema.type !== type && !(schema.type === 'number' && type === 'integer')) return [`${where}: expected ${schema.type}, got ${type}`];
-  if ('const' in schema && value !== schema.const) errors.push(`${where}: expected ${schema.const}`);
-  if (schema.enum && !schema.enum.includes(value)) errors.push(`${where}: ${JSON.stringify(value)} is not one of ${schema.enum.join(', ')}`);
-  if (schema.pattern && !new RegExp(schema.pattern).test(value)) errors.push(`${where}: does not match ${schema.pattern}`);
-  if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${where}: below ${schema.minimum}`);
-  for (const key of schema.required ?? []) if (!(key in value)) errors.push(`${where}: missing ${key}`);
-  for (const [key, sub] of Object.entries(schema.properties ?? {})) if (value && key in value) errors.push(...validate(value[key], sub, `${where}.${key}`, root));
-  if (schema.items && Array.isArray(value)) value.forEach((item, i) => errors.push(...validate(item, schema.items, `${where}[${i}]`, root)));
-  return errors;
-}
+const validate = (value, schema) => check_(value, schema);
 
 // A ledger with one entry of every signal type, scored once, with one entry resolved.
 function fullLedger() {
@@ -72,7 +54,7 @@ test('status reports the ledger as it stands and writes nothing', () => {
   const ledgerBefore = fs.readFileSync(path.join(repo, '.retro', 'ledger.json'), 'utf8');
 
   const early = status(ctx, at('2026-11-10'));
-  assert.deepEqual(early.summary, { total: 5, active: 5, due: 0, kept: 0, removed: 0, byVerdict: { 'too-early': 2, untestable: 2, manual: 1 } });
+  assert.deepEqual(early.summary, { total: 5, active: 5, due: 0, kept: 0, removed: 0, declined: 0, byVerdict: { 'too-early': 2, untestable: 2, manual: 1 } });
 
   const later = status(ctx, at('2026-11-29'));
   assert.equal(later.version, 1);
@@ -101,7 +83,7 @@ test('status reports the ledger as it stands and writes nothing', () => {
 test('status on a repository with no ledger creates nothing', () => {
   const repo = history();
   const result = JSON.parse(execFileSync('node', [SCRIPT, 'status', '--repo', repo, '--today', '2026-11-29'], { encoding: 'utf8', env: { ...process.env, RETRO_LEDGER_HOME: claudeHome(repo) } }));
-  assert.deepEqual(result.summary, { total: 0, active: 0, due: 0, kept: 0, removed: 0, byVerdict: {} });
+  assert.deepEqual(result.summary, { total: 0, active: 0, due: 0, kept: 0, removed: 0, declined: 0, byVerdict: {} });
   assert.equal(fs.existsSync(path.join(repo, '.retro')), false);
   execFileSync('node', [SCRIPT, 'check', '--repo', repo, '--today', '2026-11-29']);
   assert.equal(fs.existsSync(path.join(repo, '.retro')), false); // check with nothing to score writes nothing either
