@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/thisnamespace/retro-ledger/blob/main/skills/retro-ledger/audit.schema.json",
+  "title": "retro-ledger audit log line",
+  "description": "One line of .retro/audit.jsonl. The file is append-only, one JSON object per line, oldest first. Lines hold metadata only, never session text. New optional fields may appear; existing ones keep their meaning.",
+  "type": "object",
+  "required": ["at", "command", "details"],
+  "properties": {
+    "at": { "type": "string", "description": "When the command ran, as an ISO 8601 date and time." },
+    "command": { "enum": ["setup", "evidence", "add", "decline", "check", "resolve"] },
+    "agent": { "type": "string", "description": "The tool and model, as the agent reported them. Not checked." },
+    "agentVerified": { "const": false, "description": "Always false: the scripts cannot confirm what the agent is." },
+    "details": {
+      "type": "object",
+      "description": "Depends on the command. setup: firstRun, changes [{setting, from, to}], using, sources, sharing. evidence: window, sessionsRead, using, shared (items printed per option, or \"off\"), approxTokens, approxTokensOfSessionText, playbookCandidates. add: id, file, kind, signal, playbook, baseline. decline: id, kind, playbook, reasonGiven. check: results [{id, verdict}]. resolve: id, status, reasonGiven."
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "mechanical-fixups-need-a-check",
+      "title": "Lint, format and typo fix-ups keep following commits",
+      "match": { "type": "commit-message", "pattern": "\\b(lint|linting|format|formatting|prettier|eslint|typo|whitespace)\\b" },
+      "minCount": 3,
+      "fix": {
+        "kind": "check",
+        "summary": "Add an automated check for it, such as a pre-commit hook or a CI step that runs the linter or formatter, instead of an instruction asking the agent to remember."
+      },
+      "tools": ["any"],
+      "source": {
+        "title": "The /retro skill, AI Hero",
+        "url": "https://www.aihero.dev/skills-retro",
+        "says": "Sends mechanical violations to an automated check such as a lint rule, test, hook or CI job, and keeps written rules for judgement calls."
+      },
+      "evidence": "documentation",
+      "added": "2026-11-29",
+      "reviewed": "2026-11-29"
+    }
+  ]
+}

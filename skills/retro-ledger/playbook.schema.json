@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/thisnamespace/retro-ledger/blob/main/skills/retro-ledger/playbook.schema.json",
+  "title": "retro-ledger playbook, version 1",
+  "description": "Known frictions with a usual fix. An entry is suggested only when a repository's own evidence matches it, and once adopted it is scored like any other change. Entries not reviewed for 183 days are no longer suggested.",
+  "type": "object",
+  "required": ["version", "entries"],
+  "properties": {
+    "version": { "const": 1 },
+    "entries": { "type": "array", "items": { "$ref": "#/$defs/entry" } }
+  },
+  "$defs": {
+    "signal": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["commit-message", "revert", "rework", "transcript"] },
+        "pattern": { "type": "string" },
+        "path": { "type": "string" },
+        "hours": { "type": "number" }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["id", "title", "match", "fix", "source", "evidence", "added", "reviewed"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "description": "Never reused, because ledgers refer to it." },
+        "title": { "type": "string", "description": "The friction, as a reader would recognise it." },
+        "match": { "$ref": "#/$defs/signal", "description": "How the friction shows up in a repository's evidence." },
+        "minCount": { "type": "integer", "minimum": 1, "description": "How many times it must show up before the entry is suggested. Defaults to 2." },
+        "fix": {
+          "type": "object",
+          "required": ["kind", "summary"],
+          "properties": {
+            "kind": { "enum": ["instruction", "check", "removal", "other"] },
+            "summary": { "type": "string" }
+          }
+        },
+        "signal": { "$ref": "#/$defs/signal", "description": "What to measure after the fix. Defaults to `match`." },
+        "tools": { "type": "array", "items": { "type": "string" }, "description": "Tools it applies to, or [\"any\"]." },
+        "source": {
+          "type": "object",
+          "required": ["title", "url"],
+          "properties": {
+            "title": { "type": "string" },
+            "url": { "type": "string", "pattern": "^https://" },
+            "says": { "type": "string", "description": "What the source says, in your own words." }
+          }
+        },
+        "evidence": { "enum": ["documentation", "maintainer-ledger", "community"], "description": "documentation: a published source recommends it. maintainer-ledger: it earned a `helped` verdict in a maintainer's own repositories. community: contributors report the same." },
+        "added": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "reviewed": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "When someone last confirmed it still holds. Update this, not `added`." }
+      }
+    }
+  }
+}
