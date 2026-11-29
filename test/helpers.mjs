@@ -105,3 +105,24 @@ export function copilotHome(repo, home = emptyHome(), userDir = path.join('.conf
   return home;
 }
 
+
+// Enough of JSON Schema to check the files this project publishes: the
+// keywords its schema files use. Returns a list of problems, empty when valid.
+export function validate(value, schema, root = schema, where = '$') {
+  if (schema.$ref) return validate(value, root.$defs[schema.$ref.split('/').pop()], root, where);
+  if (schema.anyOf) {
+    const attempts = schema.anyOf.map((s) => validate(value, s, root, where));
+    return attempts.some((errors) => !errors.length) ? [] : [`${where}: matches none of the allowed shapes`];
+  }
+  const errors = [];
+  const type = value === null ? 'null' : Array.isArray(value) ? 'array' : Number.isInteger(value) ? 'integer' : typeof value;
+  if (schema.type && schema.type !== type && !(schema.type === 'number' && type === 'integer')) return [`${where}: expected ${schema.type}, got ${type}`];
+  if ('const' in schema && value !== schema.const) errors.push(`${where}: expected ${schema.const}`);
+  if (schema.enum && !schema.enum.includes(value)) errors.push(`${where}: ${JSON.stringify(value)} is not one of ${schema.enum.join(', ')}`);
+  if (schema.pattern && !new RegExp(schema.pattern).test(value)) errors.push(`${where}: does not match ${schema.pattern}`);
+  if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${where}: below ${schema.minimum}`);
+  for (const key of schema.required ?? []) if (!(key in value)) errors.push(`${where}: missing ${key}`);
+  for (const [key, sub] of Object.entries(schema.properties ?? {})) if (value && key in value) errors.push(...validate(value[key], sub, root, `${where}.${key}`));
+  if (schema.items && Array.isArray(value)) value.forEach((item, i) => errors.push(...validate(item, schema.items, root, `${where}[${i}]`)));
+  return errors;
+}

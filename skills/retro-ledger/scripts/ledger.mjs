@@ -9,7 +9,8 @@
 //   runs      one program, `git log`, which only reads. A second, `deja`, is
 //             run only if the user installed it and enabled that source.
 //   reads     this repository's git history, .retro/, the files named in the
-//             ledger (to find each rule's line), and the session history
+//             ledger (to find each rule's line), the playbook shipped beside
+//             this script, and the session history
 //             folders that `disclosure` lists. To find those it also reads
 //             the workspace.json index files in VS Code's storage.
 //   writes    three files, all inside .retro/ in this repository.
@@ -26,6 +27,10 @@ import { fileURLToPath } from 'node:url';
 import { SOURCES, context, detect, probes, readSessions, summarise } from './sources.mjs';
 
 const DAY = 86_400_000;
+const PLAYBOOK = fileURLToPath(new URL('../playbook.json', import.meta.url));
+// A playbook entry nobody has reviewed for this long is no longer suggested.
+export const PLAYBOOK_SHELF_LIFE_DAYS = 183;
+export const KINDS = ['instruction', 'check', 'removal', 'other'];
 const MIN_COMMITS = 10; // fewer than this after a change is too little to judge
 const MIN_SESSIONS = 5;
 
@@ -180,6 +185,7 @@ export function disclosure(ctx) {
       `${ctx.sources.repo} (git history, through git log)`,
       `${path.join(ctx.sources.repo, '.retro')} (its own files)`,
       'Files in this repository that the ledger names, to find the line each rule is on',
+      `${PLAYBOOK} (the playbook that ships with the skill)`,
       ...found.filter((x) => !x.optIn).flatMap((x) => x.locations.map((dir) => `${dir} (${x.label} sessions)`)),
     ],
     looksFor: probes(ctx.sources),
@@ -291,6 +297,8 @@ export function evidence(ctx, from, to) {
     },
   };
   // How much of the user's token allowance reading this report costs, roughly.
+  report.lessons = lessons(ctx);
+  report.playbook = playbookCandidates(ctx, from, to, to);
   const fromSessions = Object.values(shared).filter((v) => v !== 'off');
   report.size = { approxTokens: tokens(report), ofWhichSessionText: fromSessions.length ? tokens(fromSessions) : 0 };
   return report;
@@ -311,6 +319,18 @@ export function locate(repo, change) {
   return { file: change.file, line: index === -1 ? null : index + 1 };
 }
 
+// The ledger is committed and shared, so it must not carry what someone typed.
+function ownWords(ctx, today, ...texts) {
+  const written = texts.filter(Boolean).join('\n').toLowerCase();
+  const { sessions } = readSessions(ctx.sources, new Date(0), today, { enabled: loadLocal(ctx.repo).enabled });
+  const quoted = sessions.flatMap((s) => [...s.human, ...s.errors]).find((m) => m.length >= 25 && written.includes(m.slice(0, 80).toLowerCase()));
+  if (quoted) throw new Error('Describe it in your own words. The text contains something copied from a session, which the ledger never stores.');
+}
+const checkKind = (kind) => {
+  if (kind !== undefined && !KINDS.includes(kind)) throw new Error(`--kind must be one of: ${KINDS.join(', ')}`);
+  return kind;
+};
+
 export function add(ctx, today, opts) {
   const ledger = loadLedger(ctx.repo);
   const signal = { type: opts.signal };
@@ -324,7 +344,8 @@ export function add(ctx, today, opts) {
     id: `R-${String(ledger.entries.length + 1).padStart(3, '0')}`,
     added: today.toISOString(),
     friction: opts.friction,
-    change: { file: opts.file, summary: opts.summary, ...(opts.anchor ? { anchor: String(opts.anchor) } : {}) },
+    change: { file: opts.file, summary: opts.summary, ...(opts.anchor ? { anchor: String(opts.anchor) } : {}), ...(checkKind(opts.kind) ? { kind: opts.kind } : {}) },
+    ...(opts.playbook ? { playbook: String(opts.playbook) } : {}),
     signal,
     baseline: baseline && { days: baselineDays, ...baseline },
     reviewAfter: day(new Date(+today + Number(opts['review-days'] ?? 14) * DAY)),
@@ -337,11 +358,7 @@ export function add(ctx, today, opts) {
     if (entry.change.anchor.includes('\n')) throw new Error('--anchor must be a single line');
     if (locate(ctx.repo, entry.change).line === null) throw new Error(`--anchor must be text that appears in ${entry.change.file}. Make the edit first, then record it.`);
   }
-  // The ledger is committed and shared, so it must not carry what someone typed.
-  const written = `${entry.friction}\n${entry.change.summary}`.toLowerCase();
-  const { sessions } = readSessions(ctx.sources, new Date(0), today, { enabled: loadLocal(ctx.repo).enabled });
-  const quoted = sessions.flatMap((s) => [...s.human, ...s.errors]).find((m) => m.length >= 25 && written.includes(m.slice(0, 80).toLowerCase()));
-  if (quoted) throw new Error('--friction and --summary must describe the problem in your own words. They contain text copied from a session, which the ledger never stores.');
+  ownWords(ctx, today, entry.friction, entry.change.summary);
   ledger.entries.push(entry);
   saveLedger(ctx.repo, ledger);
   return entry;
@@ -397,19 +414,99 @@ export function status(ctx, today) {
   return {
     version: ledger.version,
     asOf: day(today),
-    summary: { total: entries.length, active: count((e) => e.status === 'active'), due: count((e) => e.due), kept: count((e) => e.status === 'kept'), removed: count((e) => e.status === 'removed'), byVerdict },
+    summary: { total: entries.length, active: count((e) => e.status === 'active'), due: count((e) => e.due), kept: count((e) => e.status === 'kept'), removed: count((e) => e.status === 'removed'), declined: (ledger.declined ?? []).length, byVerdict },
     entries,
+    declined: ledger.declined ?? [],
   };
 }
 
-export function resolve(ctx, id, status) {
+export function resolve(ctx, id, status, { today = new Date(), reason } = {}) {
   if (!['kept', 'removed'].includes(status)) throw new Error('--status must be kept or removed');
   const ledger = loadLedger(ctx.repo);
   const entry = ledger.entries.find((e) => e.id === id);
   if (!entry) throw new Error(`No entry ${id}`);
+  if (reason) ownWords(ctx, today, reason);
   entry.status = status;
+  entry.resolved = { date: day(today), ...(reason ? { reason: String(reason) } : {}) };
   saveLedger(ctx.repo, ledger);
   return entry;
+}
+
+// Records a proposal the user turned down, so it is not suggested again and
+// future proposals can take the reason into account.
+export function decline(ctx, today, opts) {
+  if (!opts.friction || !opts.summary) throw new Error('--friction and --summary are required');
+  ownWords(ctx, today, opts.friction, opts.summary, opts.reason);
+  const ledger = loadLedger(ctx.repo);
+  ledger.declined ??= [];
+  const entry = {
+    id: `D-${String(ledger.declined.length + 1).padStart(3, '0')}`,
+    date: day(today),
+    friction: opts.friction,
+    proposal: { summary: opts.summary, ...(opts.file ? { file: opts.file } : {}), ...(checkKind(opts.kind) ? { kind: opts.kind } : {}) },
+    ...(opts.reason ? { reason: String(opts.reason) } : {}),
+    ...(opts.playbook ? { playbook: String(opts.playbook) } : {}),
+  };
+  ledger.declined.push(entry);
+  saveLedger(ctx.repo, ledger);
+  return entry;
+}
+
+// What this repository's own history of decisions says about what works here.
+// Read-only. The agent reads it before proposing anything.
+export function lessons(ctx) {
+  const ledger = loadLedger(ctx.repo);
+  const declined = ledger.declined ?? [];
+  const byKind = {};
+  const row = (kind) => (byKind[kind ?? 'unspecified'] ??= { recorded: 0, helped: 0, noEffect: 0, kept: 0, removed: 0, declined: 0 });
+  for (const entry of ledger.entries) {
+    const r = row(entry.change.kind);
+    r.recorded++;
+    // The latest verdict that actually compared before with after.
+    const scored = [...entry.checks].reverse().find((c) => c.verdict === 'helped' || c.verdict === 'no-effect');
+    if (scored) r[scored.verdict === 'helped' ? 'helped' : 'noEffect']++;
+    if (entry.status === 'kept') r.kept++;
+    if (entry.status === 'removed') r.removed++;
+  }
+  for (const d of declined) row(d.proposal.kind).declined++;
+  const guidance = [];
+  for (const [kind, r] of Object.entries(byKind)) {
+    const scored = r.helped + r.noEffect;
+    if (kind === 'unspecified' || scored < 3) continue; // too few to draw a lesson from
+    if (r.helped * 3 >= scored * 2) guidance.push(`Changes of kind "${kind}" have helped ${r.helped} of ${scored} times here. Prefer them.`);
+    if (r.noEffect * 3 >= scored * 2) guidance.push(`Changes of kind "${kind}" have made no difference ${r.noEffect} of ${scored} times here. Propose one only on strong evidence.`);
+  }
+  if (declined.length) guidance.push('Do not propose again anything listed under "declined" unless the evidence has clearly changed, and say so if you do.');
+  return {
+    byKind,
+    declined: declined.map((d) => ({ id: d.id, date: d.date, friction: d.friction, summary: d.proposal.summary, kind: d.proposal.kind ?? null, reason: d.reason ?? null, playbook: d.playbook ?? null })),
+    removed: ledger.entries.filter((e) => e.status === 'removed').map((e) => ({ id: e.id, friction: e.friction, summary: e.change.summary, kind: e.change.kind ?? null, reason: e.resolved?.reason ?? null })),
+    guidance,
+  };
+}
+
+// The playbook: known frictions with a usual fix, curated by the maintainers
+// and shipped with the skill. It is read from disk, never fetched.
+export function loadPlaybook(file = PLAYBOOK) {
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).entries ?? [] : [];
+}
+
+// Playbook entries whose friction shows up in this repository's own evidence.
+// An entry is only ever a suggestion to test: once adopted it is scored like
+// any other change. Stale, already tried and declined entries are left out.
+export function playbookCandidates(ctx, from, to, today) {
+  const ledger = loadLedger(ctx.repo);
+  const used = new Set([...ledger.entries, ...(ledger.declined ?? [])].map((e) => e.playbook).filter(Boolean));
+  const candidates = [];
+  let expired = 0;
+  for (const entry of loadPlaybook(ctx.playbook)) {
+    if ((today - new Date(entry.reviewed)) / DAY > PLAYBOOK_SHELF_LIFE_DAYS) { expired++; continue; }
+    if (used.has(entry.id)) continue;
+    const matched = measure(entry.match, from, to, ctx);
+    if (matched.count < (entry.minCount ?? 2)) continue;
+    candidates.push({ id: entry.id, title: entry.title, matched, fix: entry.fix, signal: entry.signal ?? entry.match, tools: entry.tools ?? ['any'], source: entry.source, evidence: entry.evidence, reviewed: entry.reviewed });
+  }
+  return { candidates, expired };
 }
 
 function parseArgs(argv) {
@@ -435,10 +532,12 @@ function main() {
   else if (command === 'add') out = add(ctx, today, opts);
   else if (command === 'check') out = check(ctx, today, { id: opts.id, all: opts.all });
   else if (command === 'status') out = status(ctx, today);
-  else if (command === 'resolve') out = resolve(ctx, opts.id, opts.status);
+  else if (command === 'resolve') out = resolve(ctx, opts.id, opts.status, { today, reason: opts.reason });
+  else if (command === 'decline') out = decline(ctx, today, opts);
+  else if (command === 'lessons') out = lessons(ctx);
   else if (command === 'list') out = loadLedger(repo).entries;
   else {
-    console.error('Usage: ledger.mjs <setup|disclosure|evidence|add|check|status|resolve|list> [--repo .] [--days 14] [--today YYYY-MM-DD]');
+    console.error('Usage: ledger.mjs <setup|disclosure|evidence|add|decline|check|status|lessons|resolve|list> [--repo .] [--days 14] [--today YYYY-MM-DD]');
     process.exit(2);
   }
   console.log(JSON.stringify(out, null, 2));

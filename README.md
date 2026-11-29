@@ -101,9 +101,9 @@ What the scripts do, in full:
 |---|---|
 | Network | None. No network module is imported and nothing is fetched |
 | Programs run | `git log`, which only reads. And `deja`, only if you installed it and enabled that source |
-| Reads | The repository's git history, `.retro/`, the files the ledger names (to find each rule's line), and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
+| Reads | The repository's git history, `.retro/`, the files the ledger names (to find each rule's line), the playbook that ships with the skill, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
 | Writes | Three files, all in `.retro/`: `ledger.json`, `local.json`, `.gitignore` |
-| Stores | Counts, dates and the agent's description of each change. Never the text of a session |
+| Stores | Counts, dates, the agent's description of each change, and your decisions with their reasons in the agent's words. Never the text of a session |
 | Shows the agent | Counts, commit subjects and file names. Session text only for the options you switch on |
 
 Each row is enforced by tests in `test/privacy.test.mjs` and `test/deja.test.mjs`. The tests read the source for network code and child processes, run every command against a fake home folder and compare the file system before and after, and search the output and written files for the fixture's session text.
@@ -145,7 +145,39 @@ node skills/retro-ledger/scripts/ledger.mjs disclosure   # every place it looks,
 npm test                                                 # includes the privacy tests
 ```
 
-The scripts are two files and about 700 lines, with no dependencies. They work with the network switched off.
+The scripts are two files and about 800 lines, with no dependencies. They work with the network switched off.
+
+## How it gets better over time
+
+**It remembers your decisions.** Every proposal you accept, turn down, keep or remove is recorded in the ledger, with your reason if you gave one. A proposal you declined is not suggested again unless the evidence has clearly changed.
+
+**It learns what works in your repository.** Each change is tagged as an instruction, a check, a removal or something else. Once three or more of a kind have been scored, the agent is told how they fared, for example "checks have helped 3 of 3 times here" or "instructions have made no difference 3 of 3 times", and leans its proposals accordingly.
+
+All of this lives in `.retro/ledger.json` in your repository. Commit it and your team shares the same memory. Nothing is pooled across users or sent anywhere.
+
+```sh
+node skills/retro-ledger/scripts/ledger.mjs lessons   # what it has learned here, read-only
+```
+
+### The playbook
+
+[`skills/retro-ledger/playbook.json`](skills/retro-ledger/playbook.json) is a short list of known frictions with a usual fix, curated by the maintainers. It ships with the skill and is read from disk, never fetched, so you get new entries when you update the skill.
+
+An entry is offered only when your repository's own evidence matches it, and it is offered once: not again after you adopt or decline it. It always comes with its source. It is a suggestion to test, so once adopted it is scored like any other change.
+
+Entries go stale. One that nobody has reviewed for 183 days is no longer offered, so an unmaintained playbook goes quiet instead of going wrong.
+
+### Contributing a playbook entry
+
+Add an object to `playbook.json` and open a pull request. [`playbook.schema.json`](skills/retro-ledger/playbook.schema.json) describes the fields, and `npm test` checks the file. An entry needs:
+
+- `match`: how the friction shows up, as a signal such as a commit-message pattern.
+- `fix`: its kind and a one-sentence summary.
+- `source`: a title and an `https` link, plus what it says in your own words.
+- `evidence`: `documentation` if a published source recommends it, `maintainer-ledger` if it earned a `helped` verdict in a maintainer's own repositories, or `community`.
+- `added` and `reviewed` dates. When you confirm an existing entry still holds, update `reviewed`.
+
+Keep the list short. An entry that has earned a verdict somewhere is worth more than ten that sound right.
 
 ## Building on the ledger
 

@@ -86,14 +86,16 @@ It returns one result for each recorded change whose review date has passed. Rep
 
 | Verdict | What it means | What to do |
 |---|---|---|
-| `helped` | The signal fell to half or less | Recommend keeping it. On agreement: `node LEDGER resolve --id R-001 --status kept` |
-| `no-effect` | The signal is where it was | Recommend deleting the rule. Show the exact lines you would remove. On agreement, delete them and run `resolve --status removed` |
+| `helped` | The signal fell to half or less | Recommend keeping it. On agreement: `node LEDGER resolve --id R-001 --status kept --reason "..."` |
+| `no-effect` | The signal is where it was | Recommend deleting the rule. Show the exact lines you would remove. On agreement, delete them and run `resolve --status removed --reason "..."` |
 | `inconclusive` | It fell, but by less than half | Leave it active and say so |
 | `too-early` | Not enough commits or sessions yet | Leave it active and say how many more are needed |
 | `untestable` | The problem never appeared before the change | Say plainly that nothing can be concluded. Ask whether to keep or remove it |
 | `manual` | No signal was recorded | Ask the user whether it helped |
 
 Do not describe a change as working unless the verdict is `helped`.
+
+`--reason` records why the user decided as they did, in your own words. Give it whenever they told you. These decisions are how the skill learns what suits this repository, so record the user's choice even when it goes against the verdict.
 
 Each result has a `location`. If its `line` is `null`, the rule's text is no longer in the file: someone edited or removed it. Say so, because a verdict about a rule that is gone means little.
 
@@ -116,6 +118,11 @@ Read the whole result before forming a view:
 
 If `sessions.inWindow` is 0 there is no readable session history for this period. Carry on with git and tell the user.
 
+Two more parts of the result shape what you propose:
+
+- `lessons`: what this repository's own decisions say. `guidance` lists what to prefer and avoid, `declined` what the user has already turned down and why, and `removed` what was tried and taken out.
+- `playbook.candidates`: known patterns from the playbook that ships with the skill, included only because this repository's evidence matches them. Each has a suggested `fix`, the `signal` to measure it by, and a `source`.
+
 Whatever the tool, add what you saw in the current conversation: it is the one session you can always read.
 
 ## 3. Propose at most three changes
@@ -132,6 +139,8 @@ Rules for proposals:
 - Where the mistake is mechanical, propose a check (a test, a lint rule, a hook) in place of an instruction.
 - Prefer editing or deleting an existing rule to adding a new one.
 - One friction gets one change.
+- Follow `lessons.guidance`. Do not propose again anything in `lessons.declined` or `lessons.removed` unless the evidence has clearly changed, and say so if you do.
+- A playbook candidate may be one of your three. Say that it is a known pattern, name its source with the link, and give the `matched` count that brought it up. It is a suggestion to test, not established fact: it needs the user's approval and gets scored like any other change.
 
 Pick the signal from this table:
 
@@ -153,12 +162,24 @@ Wait for the user to approve each proposal. For each approved one, make the edit
 node LEDGER add --friction "Typos needed follow-up commits" \
   --file CLAUDE.md --summary "Run the spell check before committing" \
   --anchor "Run the spell check before committing" \
-  --signal commit-message --pattern "typo"
+  --kind instruction --signal commit-message --pattern "typo"
 ```
+
+`--kind` says what sort of change it was: `instruction` (text telling the agent what to do), `check` (a test, lint rule, hook or CI step), `removal` (deleting a rule) or `other`. Always give it; it is what lets the skill learn which sorts of change work here. Add `--playbook <id>` when the change came from a playbook candidate.
 
 `--anchor` is one line of the text you just added to the file, copied exactly. It is how the rule is found again after the file has been edited, so always give one when the change added or edited text. `add` refuses an anchor that is not in the file, which is why the edit comes first. Leave it out only when the change deleted text or has no text of its own.
 
 `--review-days` sets when it is scored (default 14) and `--baseline-days` how far back the baseline looks (default 30). Tell the user the id, the baseline count and the review date. Suggest committing `.retro/ledger.json` together with the change.
+
+For each proposal the user turns down, record that too, so it is not suggested again:
+
+```
+node LEDGER decline --friction "Test runs are slow" \
+  --summary "Run only the tests for changed files" \
+  --kind instruction --reason "Missed regressions that way before"
+```
+
+Summarise their reason in your own words if they gave one. Do not press for one. Add `--playbook <id>` if it was a playbook candidate.
 
 ## Limits to be honest about
 

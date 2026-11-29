@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evidence, add, check, status, setup, disclosure, redact, loadLocal, OPTIONS } from '../skills/retro-ledger/scripts/ledger.mjs';
+import { evidence, add, check, status, decline, lessons, resolve, setup, disclosure, redact, loadLocal, OPTIONS } from '../skills/retro-ledger/scripts/ledger.mjs';
 import { SCRIPT, at, history, ctxFor, claudeHome, copilotHome } from './helpers.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('../skills/retro-ledger/scripts/', import.meta.url));
@@ -72,6 +72,9 @@ test('every command writes inside .retro/ and nowhere else, and leaves the home 
   add(ctx, at('2026-11-01'), { friction: 'Agent rebuilt a component that exists', file: 'CLAUDE.md', summary: 'Look in src/ui first', signal: 'transcript', pattern: 'existing' });
   check(ctx, at('2026-11-29'));
   status(ctx, at('2026-11-29'));
+  decline(ctx, at('2026-11-29'), { friction: 'Slow test runs', summary: 'Run only changed tests', reason: 'Too risky for this codebase', kind: 'instruction' });
+  resolve(ctx, 'R-001', 'kept', { today: at('2026-11-29'), reason: 'Fix-ups stopped' });
+  lessons(ctx);
   execFileSync('node', [SCRIPT, 'list', '--repo', repo], { env: { ...process.env, RETRO_LEDGER_HOME: home } });
   assert.deepEqual(snapshot(home), homeBefore);
   const added = Object.keys(snapshot(repo)).filter((f) => !(f in repoBefore)).sort();
@@ -190,7 +193,8 @@ test('disclosure names every folder that is read and every file that is written'
   const report = disclosure(ctx);
   assert.match(report.network, /^None\./);
   assert.deepEqual(report.runs, ['git log (read-only), on this repository']);
-  assert.equal(report.reads.length, 5);
+  assert.equal(report.reads.length, 6);
+  assert.match(report.reads[3], /playbook\.json \(the playbook that ships with the skill\)/);
   assert.match(report.reads[2], /Files in this repository that the ledger names/);
   assert.ok(report.reads.some((r) => r.startsWith(path.join(home, '.claude', 'projects')) && r.includes('Claude Code')));
   assert.ok(report.reads.some((r) => r.includes(path.join('workspaceStorage', 'aaa111')) && r.includes('Copilot')));
