@@ -13,7 +13,9 @@
 //             this script, and the session history
 //             folders that `disclosure` lists. To find those it also reads
 //             the workspace.json index files in VS Code's storage.
-//   writes    three files, all inside .retro/ in this repository.
+//   writes    four files, all inside .retro/ in this repository. One is an
+//             append-only audit log of every command that changed something
+//             or printed session text.
 //   stores    counts and the agent's own description of each change. Never
 //             the text of a session.
 //   prints    counts, commit subjects and file names. Text from sessions is
@@ -133,6 +135,66 @@ export function loadLocal(repo) {
   return { disabled: saved.disabled ?? [], enabled: saved.enabled ?? [], share, offered: saved.offered === true };
 }
 
+// ---- Audit log ---------------------------------------------------------------
+// One JSON line per command that changes something or prints session text, so
+// the user can see afterwards what happened and what was shared. It records
+// metadata only: commands, ids, counts and token estimates, never session text.
+// It is written before a command's output is printed, so if it cannot be
+// written, nothing is printed. Read-only commands are not logged.
+const auditPath = (repo) => path.join(repo, '.retro', 'audit.jsonl');
+const IGNORED = ['local.json', 'audit.jsonl']; // per machine, so kept out of git
+
+function ensureIgnored(repo) {
+  const file = path.join(repo, '.retro', '.gitignore');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+  const missing = IGNORED.filter((name) => !lines.includes(name));
+  if (missing.length) fs.writeFileSync(file, [...lines, ...missing].join('\n') + '\n');
+}
+
+// What the agent says it is, for example "Claude Code / claude-opus-5-5". The
+// scripts cannot check this, so it is stored as reported.
+export function checkAgent(agent) {
+  if (agent === undefined) return undefined;
+  if (typeof agent !== 'string' || !agent.trim() || agent.includes('\n') || agent.length > 120) {
+    throw new Error('--agent must be a single line of at most 120 characters, such as "Claude Code / <model>"');
+  }
+  return agent.trim();
+}
+
+export function audit(ctx, today, command, details) {
+  ensureIgnored(ctx.repo);
+  const agent = checkAgent(ctx.agent);
+  const line = { at: today.toISOString(), command, ...(agent ? { agent, agentVerified: false } : {}), details };
+  fs.appendFileSync(auditPath(ctx.repo), JSON.stringify(line) + '\n');
+}
+
+// Reads the audit log. Read-only, and not itself logged.
+export function log(ctx, { limit = 50, command } = {}) {
+  const file = auditPath(ctx.repo);
+  const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()) : [];
+  let unreadableLines = 0;
+  const all = lines.map((l) => { try { return JSON.parse(l); } catch { unreadableLines++; return null; } }).filter(Boolean);
+  const entries = command ? all.filter((e) => e.command === command) : all;
+  const runs = {};
+  for (const e of all) runs[e.command] = (runs[e.command] ?? 0) + 1;
+  const shared = all.filter((e) => e.command === 'evidence');
+  const itemsShared = Object.fromEntries(Object.keys(OPTIONS).map((id) => [id, shared.reduce((n, e) => n + (typeof e.details?.shared?.[id] === 'number' ? e.details.shared[id] : 0), 0)]));
+  return {
+    file,
+    total: entries.length,
+    unreadableLines,
+    totals: {
+      runs,
+      itemsShared,
+      approxTokensOfSessionTextShared: shared.reduce((n, e) => n + (e.details?.approxTokensOfSessionText ?? 0), 0),
+      approxTokensOfReports: shared.reduce((n, e) => n + (e.details?.approxTokens ?? 0), 0),
+      since: all[0]?.at ?? null,
+    },
+    entries: entries.slice(-Math.max(1, Number(limit) || 50)),
+  };
+}
+
 // Optional context. Each option prints text from past sessions for the agent,
 // which makes its suggestions better informed. All are off until the user
 // switches them on, because whatever is printed goes to the model enabled in
@@ -189,8 +251,8 @@ export function disclosure(ctx) {
       ...found.filter((x) => !x.optIn).flatMap((x) => x.locations.map((dir) => `${dir} (${x.label} sessions)`)),
     ],
     looksFor: probes(ctx.sources),
-    writes: ['ledger.json', 'local.json', '.gitignore'].map((name) => path.join(ctx.sources.repo, '.retro', name)),
-    stores: 'Counts, dates, and the description of each change. Never the text of a session. local.json also lists where session history was found, and is ignored by git.',
+    writes: ['ledger.json', 'local.json', 'audit.jsonl', '.gitignore'].map((name) => path.join(ctx.sources.repo, '.retro', name)),
+    stores: 'Counts, dates, the description of each change, and the user\'s decisions. Never the text of a session. local.json lists where session history was found, and audit.jsonl logs each command that changed something or printed session text, with counts and token estimates only. Both are ignored by git.',
     printsToTheAgent: [
       'Counts, commit subjects and file names.',
       ...Object.entries(OPTIONS).filter(([id]) => local.share[id]).map(([id, o]) => `${id}: ${o.shares} Up to ${o.limit} items of ${o.chars} characters, with credentials and addresses removed.`),
@@ -230,8 +292,23 @@ export function setup(ctx, today, { disable, enable, share, unshare } = {}) {
   toggle(disable, false);
   const prefs = { disabled: [...disabled], enabled: [...enabled] };
   const sources = summarise(detect(ctx.sources, prefs));
-  fs.mkdirSync(path.dirname(localPath(ctx.repo)), { recursive: true });
-  fs.writeFileSync(path.join(ctx.repo, '.retro', '.gitignore'), 'local.json\n');
+  // Every setting that changed, for the audit log.
+  const firstRun = !fs.existsSync(localPath(ctx.repo));
+  const changes = [
+    ...Object.keys(OPTIONS).filter((id) => local.share[id] !== sharing[id]).map((id) => ({ setting: `share.${id}`, from: local.share[id], to: sharing[id] })),
+    ...SOURCES.map((x) => x.id).flatMap((id) => {
+      const was = local.enabled.includes(id) || (!SOURCES.find((x) => x.id === id).optIn && !local.disabled.includes(id));
+      const now = enabled.has(id) || (!SOURCES.find((x) => x.id === id).optIn && !disabled.has(id));
+      return was === now ? [] : [{ setting: `source.${id}`, from: was, to: now }];
+    }),
+  ];
+  audit(ctx, today, 'setup', {
+    firstRun,
+    changes,
+    using: sources.filter((x) => x.enabled && x.status === 'ready').map((x) => x.id),
+    sources: sources.map(({ id, status, enabled: on }) => ({ id, status, enabled: on })),
+    sharing: Object.fromEntries(Object.keys(OPTIONS).map((id) => [id, sharing[id]])),
+  });
   fs.writeFileSync(localPath(ctx.repo), JSON.stringify({ checked: day(today), ...prefs, share: sharing, offered, sources }, null, 2) + '\n');
   const { sessions } = readSessions(ctx.sources, new Date(today - 14 * DAY), today, prefs);
   let commits = null;
@@ -301,6 +378,16 @@ export function evidence(ctx, from, to) {
   report.playbook = playbookCandidates(ctx, from, to, to);
   const fromSessions = Object.values(shared).filter((v) => v !== 'off');
   report.size = { approxTokens: tokens(report), ofWhichSessionText: fromSessions.length ? tokens(fromSessions) : 0 };
+  audit(ctx, to, 'evidence', {
+    window: report.window,
+    sessionsRead: sessions.length,
+    using: report.sessions.sources.filter((x) => x.enabled && x.status === 'ready').map((x) => x.id),
+    // How many items of each kind of session text were printed, or "off".
+    shared: Object.fromEntries(Object.entries(shared).map(([id, v]) => [id, v === 'off' ? 'off' : v.length])),
+    approxTokens: report.size.approxTokens,
+    approxTokensOfSessionText: report.size.ofWhichSessionText,
+    playbookCandidates: report.playbook.candidates.map((c) => c.id),
+  });
   return report;
 }
 
@@ -360,6 +447,7 @@ export function add(ctx, today, opts) {
   }
   ownWords(ctx, today, entry.friction, entry.change.summary);
   ledger.entries.push(entry);
+  audit(ctx, today, 'add', { id: entry.id, file: entry.change.file, kind: entry.change.kind ?? null, signal: entry.signal.type, playbook: entry.playbook ?? null, baseline: entry.baseline && { count: entry.baseline.count, total: entry.baseline.total, unit: entry.baseline.unit } });
   saveLedger(ctx.repo, ledger);
   return entry;
 }
@@ -375,7 +463,10 @@ export function check(ctx, today, { id, all } = {}) {
     entry.checks.push({ date: day(today), after, ...result });
     results.push({ id: entry.id, friction: entry.friction, change: entry.change, location: locate(ctx.repo, entry.change), ...result });
   }
-  if (results.length) saveLedger(ctx.repo, ledger);
+  if (results.length) {
+    audit(ctx, today, 'check', { results: results.map((r) => ({ id: r.id, verdict: r.verdict })) });
+    saveLedger(ctx.repo, ledger);
+  }
   return results;
 }
 
@@ -428,6 +519,7 @@ export function resolve(ctx, id, status, { today = new Date(), reason } = {}) {
   if (reason) ownWords(ctx, today, reason);
   entry.status = status;
   entry.resolved = { date: day(today), ...(reason ? { reason: String(reason) } : {}) };
+  audit(ctx, today, 'resolve', { id, status, reasonGiven: Boolean(reason) });
   saveLedger(ctx.repo, ledger);
   return entry;
 }
@@ -448,6 +540,7 @@ export function decline(ctx, today, opts) {
     ...(opts.playbook ? { playbook: String(opts.playbook) } : {}),
   };
   ledger.declined.push(entry);
+  audit(ctx, today, 'decline', { id: entry.id, kind: entry.proposal.kind ?? null, playbook: entry.playbook ?? null, reasonGiven: Boolean(entry.reason) });
   saveLedger(ctx.repo, ledger);
   return entry;
 }
@@ -522,7 +615,7 @@ function parseArgs(argv) {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const repo = opts.repo ?? '.';
-  const ctx = { repo, sources: context(repo) };
+  const ctx = { repo, sources: context(repo), agent: checkAgent(opts.agent) };
   const today = opts.today ? new Date(opts.today) : new Date();
   const command = opts._[0];
   let out;
@@ -536,8 +629,9 @@ function main() {
   else if (command === 'decline') out = decline(ctx, today, opts);
   else if (command === 'lessons') out = lessons(ctx);
   else if (command === 'list') out = loadLedger(repo).entries;
+  else if (command === 'log') out = log(ctx, { limit: opts.limit, command: opts.command });
   else {
-    console.error('Usage: ledger.mjs <setup|disclosure|evidence|add|decline|check|status|lessons|resolve|list> [--repo .] [--days 14] [--today YYYY-MM-DD]');
+    console.error('Usage: ledger.mjs <setup|disclosure|evidence|add|decline|check|status|lessons|resolve|list|log> [--repo .] [--days 14] [--today YYYY-MM-DD]');
     process.exit(2);
   }
   console.log(JSON.stringify(out, null, 2));

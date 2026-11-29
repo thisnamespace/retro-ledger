@@ -102,7 +102,7 @@ What the scripts do, in full:
 | Network | None. No network module is imported and nothing is fetched |
 | Programs run | `git log`, which only reads. And `deja`, only if you installed it and enabled that source |
 | Reads | The repository's git history, `.retro/`, the files the ledger names (to find each rule's line), the playbook that ships with the skill, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
-| Writes | Three files, all in `.retro/`: `ledger.json`, `local.json`, `.gitignore` |
+| Writes | Four files, all in `.retro/`: `ledger.json`, `local.json`, `audit.jsonl`, `.gitignore` |
 | Stores | Counts, dates, the agent's description of each change, and your decisions with their reasons in the agent's words. Never the text of a session |
 | Shows the agent | Counts, commit subjects and file names. Session text only for the options you switch on |
 
@@ -132,6 +132,32 @@ node skills/retro-ledger/scripts/ledger.mjs setup --share none
 
 The agent is instructed never to switch an option on without a clear yes, and never to copy session text into the ledger, a commit or a file. `add` rejects a description that contains text copied from a session.
 
+### Audit log
+
+Every command that changes something or prints session text adds a line to `.retro/audit.jsonl`: `setup`, `evidence`, `add`, `decline`, `check` and `resolve`. Each line says when it ran, what it did, and which tool and model ran it, as the agent reported them.
+
+For `evidence`, the command that feeds the agent, the line records how many items of each kind of session text were printed and roughly how many tokens the report used. It never records the text itself.
+
+```sh
+node skills/retro-ledger/scripts/ledger.mjs log                       # the last 50 lines, with totals
+node skills/retro-ledger/scripts/ledger.mjs log --command evidence    # only the runs that fed the agent
+```
+
+The totals include how many items of each kind have been shared since the log began, and roughly how many tokens that came to.
+
+How it behaves:
+
+- **Written first.** A command's line is written before its output is printed or its changes are saved. If the log cannot be written, the command stops and shows nothing.
+- **Read-only commands are not logged.** `status`, `lessons`, `disclosure`, `list` and `log` write nothing, so a viewer can call them freely.
+- **Local only.** It describes what this machine shared, so it is ignored by git. Your decisions are already shared through the ledger.
+- **Published shape.** Each line follows [`audit.schema.json`](skills/retro-ledger/audit.schema.json), so a viewer can show it.
+
+What it cannot do:
+
+- **It covers the scripts, not the agent.** Anything the agent does outside them, such as reading a file itself, is not logged. The skill's instructions forbid that during a retro, but code cannot enforce it.
+- **The model is as reported.** The scripts cannot tell which model is running, so they store what the agent says and mark it `agentVerified: false`.
+- **It is not tamper-proof.** It is a plain file you can edit or delete. It tells you what happened; it does not prove it to anyone else.
+
 ### What this cannot promise
 
 The skill runs inside an AI agent, and the conversation with that agent is processed by its provider as usual. The scripts send nothing, but what they print becomes part of that conversation. With every option off, that is counts plus commit subjects and file names the agent could already read in the repository. With an option on, it includes that option's text, which may come from sessions you had with a different tool.
@@ -145,7 +171,7 @@ node skills/retro-ledger/scripts/ledger.mjs disclosure   # every place it looks,
 npm test                                                 # includes the privacy tests
 ```
 
-The scripts are two files and about 800 lines, with no dependencies. They work with the network switched off.
+The scripts are two files and about 900 lines, with no dependencies. They work with the network switched off.
 
 ## How it gets better over time
 
@@ -201,6 +227,8 @@ For each entry it gives the stored fields plus:
 | `location` | `{ file, line }` for the rule, found by searching the file for the entry's anchor text. `line` is `null` if that text is gone, and `location` is `null` if no anchor was recorded |
 
 A `summary` counts entries by state and by current verdict.
+
+A viewer can also show the history with `log`, which is read-only too.
 
 If you build a viewer, keep it read-only. Changes go through `add`, `check` and `resolve`, which is what keeps the privacy guarantees in one place. Reading the ledger involves no model, so it costs no tokens.
 

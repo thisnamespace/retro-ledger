@@ -11,15 +11,18 @@ It does not depend on which coding tool is in use. Git history always works. Ses
 
 Run every command from the repository root. `LEDGER` below means `scripts/ledger.mjs` in this skill's folder; it needs Node 18 or later. Never edit the files in `.retro/` by hand.
 
+Add `--agent "<tool> / <model>"` to every command, for example `--agent "Claude Code / claude-opus-5-5"`, so the audit log records who ran it. Use only what you actually know about yourself. If you do not know your model, give the tool alone, and if you do not know either, leave the flag out. Never guess.
+
 ## Privacy rules
 
 The scripts make no network connection, write only inside `.retro/`, and run nothing except `git log`, plus `deja` if the user has enabled that source. Keep the whole retro to that standard:
 
-1. **Say what will happen before the first run.** Tell the user that you will look for session history on this machine, that the scripts send nothing anywhere, and that you will see counts only. `node LEDGER disclosure` prints every place the scripts look, read and write; show it whenever the user asks what the skill does.
+1. **Say what will happen before the first run.** Tell the user that you will look for session history on this machine, that the scripts send nothing anywhere, that you will see counts only, and that every run is logged on this machine so they can check afterwards what happened. `node LEDGER disclosure` prints every place the scripts look, read and write; show it whenever the user asks what the skill does.
 2. **Read session history only through `LEDGER`.** Do not open session files yourself.
 3. **Use no web, MCP or other network tool during a retro.**
 4. **Session text is shared only for the options the user has switched on.** Every option starts off, and with all of them off nothing from a past session is shown to you. Section 0 says how to offer them. Never switch one on without a clear yes.
 5. **Never copy session text anywhere.** Not into the ledger, a commit message, a pull request or a file. Describe each friction in your own words; `add` rejects text copied from a session.
+6. **Answer questions about the past from the log.** When the user asks what the skill has done, what it shared or what it cost, run `node LEDGER log` and report from it. `--command evidence` narrows it to the runs that printed session text. Do not answer from memory.
 
 ## 0. Set up
 
