@@ -1,0 +1,13 @@
+{
+  "name": "retro-ledger",
+  "private": true,
+  "type": "module",
+  "description": "An agent skill for retrospectives that keep score.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
