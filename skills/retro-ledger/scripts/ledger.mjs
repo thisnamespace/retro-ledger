@@ -8,9 +8,10 @@
 //   network   none. No network module is imported and nothing is fetched.
 //   runs      one program, `git log`, which only reads. A second, `deja`, is
 //             run only if the user installed it and enabled that source.
-//   reads     this repository's git history, .retro/, and the session
-//             history folders that `disclosure` lists. To find them it also
-//             reads the workspace.json index files in VS Code's storage.
+//   reads     this repository's git history, .retro/, the files named in the
+//             ledger (to find each rule's line), and the session history
+//             folders that `disclosure` lists. To find those it also reads
+//             the workspace.json index files in VS Code's storage.
 //   writes    three files, all inside .retro/ in this repository.
 //   stores    counts and the agent's own description of each change. Never
 //             the text of a session.
@@ -178,6 +179,7 @@ export function disclosure(ctx) {
     reads: [
       `${ctx.sources.repo} (git history, through git log)`,
       `${path.join(ctx.sources.repo, '.retro')} (its own files)`,
+      'Files in this repository that the ledger names, to find the line each rule is on',
       ...found.filter((x) => !x.optIn).flatMap((x) => x.locations.map((dir) => `${dir} (${x.label} sessions)`)),
     ],
     looksFor: probes(ctx.sources),
@@ -294,6 +296,21 @@ export function evidence(ctx, from, to) {
   return report;
 }
 
+// Where a recorded rule is now. Line numbers drift as a file is edited, so the
+// ledger keeps a short piece of the rule's own text (the anchor) and the line
+// is looked up fresh each time. `line` is null when the text is no longer there.
+const insideRepo = (repo, file) => {
+  const relative = path.relative(path.resolve(repo), path.resolve(repo, file));
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+};
+export function locate(repo, change) {
+  if (!change.anchor) return null;
+  const file = path.resolve(repo, change.file);
+  if (!insideRepo(repo, change.file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return { file: change.file, line: null };
+  const index = fs.readFileSync(file, 'utf8').split('\n').findIndex((line) => line.includes(change.anchor));
+  return { file: change.file, line: index === -1 ? null : index + 1 };
+}
+
 export function add(ctx, today, opts) {
   const ledger = loadLedger(ctx.repo);
   const signal = { type: opts.signal };
@@ -307,7 +324,7 @@ export function add(ctx, today, opts) {
     id: `R-${String(ledger.entries.length + 1).padStart(3, '0')}`,
     added: today.toISOString(),
     friction: opts.friction,
-    change: { file: opts.file, summary: opts.summary },
+    change: { file: opts.file, summary: opts.summary, ...(opts.anchor ? { anchor: String(opts.anchor) } : {}) },
     signal,
     baseline: baseline && { days: baselineDays, ...baseline },
     reviewAfter: day(new Date(+today + Number(opts['review-days'] ?? 14) * DAY)),
@@ -315,6 +332,11 @@ export function add(ctx, today, opts) {
     status: 'active',
   };
   if (!entry.friction || !entry.change.file || !entry.change.summary) throw new Error('--friction, --file and --summary are required');
+  if (!insideRepo(ctx.repo, entry.change.file)) throw new Error('--file must be a path inside this repository');
+  if (entry.change.anchor !== undefined) {
+    if (entry.change.anchor.includes('\n')) throw new Error('--anchor must be a single line');
+    if (locate(ctx.repo, entry.change).line === null) throw new Error(`--anchor must be text that appears in ${entry.change.file}. Make the edit first, then record it.`);
+  }
   // The ledger is committed and shared, so it must not carry what someone typed.
   const written = `${entry.friction}\n${entry.change.summary}`.toLowerCase();
   const { sessions } = readSessions(ctx.sources, new Date(0), today, { enabled: loadLocal(ctx.repo).enabled });
@@ -334,10 +356,50 @@ export function check(ctx, today, { id, all } = {}) {
     const after = entry.signal.type === 'manual' ? null : measure(entry.signal, new Date(entry.added), today, ctx);
     const result = verdict(entry.signal, entry.baseline, after);
     entry.checks.push({ date: day(today), after, ...result });
-    results.push({ id: entry.id, friction: entry.friction, change: entry.change, ...result });
+    results.push({ id: entry.id, friction: entry.friction, change: entry.change, location: locate(ctx.repo, entry.change), ...result });
   }
-  saveLedger(ctx.repo, ledger);
+  if (results.length) saveLedger(ctx.repo, ledger);
   return results;
+}
+
+// The whole ledger as it stands today, for a viewer such as an editor panel.
+// Unlike `check`, this writes nothing: it can be called as often as you like.
+export function status(ctx, today) {
+  const ledger = loadLedger(ctx.repo);
+  const entries = ledger.entries.map((entry) => {
+    let current = null;
+    if (entry.status === 'active') {
+      try {
+        const after = entry.signal.type === 'manual' ? null : measure(entry.signal, new Date(entry.added), today, ctx);
+        current = { after, ...verdict(entry.signal, entry.baseline, after) };
+      } catch (error) {
+        current = { after: null, verdict: 'unavailable', why: String(error.message).split('\n')[0].slice(0, 200) };
+      }
+    }
+    return {
+      id: entry.id,
+      status: entry.status,
+      friction: entry.friction,
+      change: entry.change,
+      location: locate(ctx.repo, entry.change),
+      signal: entry.signal,
+      baseline: entry.baseline,
+      added: entry.added,
+      reviewAfter: entry.reviewAfter,
+      due: entry.status === 'active' && entry.reviewAfter <= day(today),
+      current, // what `check` would say today; null once an entry is kept or removed
+      lastCheck: entry.checks.length ? entry.checks[entry.checks.length - 1] : null,
+    };
+  });
+  const count = (test) => entries.filter(test).length;
+  const byVerdict = {};
+  for (const e of entries) if (e.current) byVerdict[e.current.verdict] = (byVerdict[e.current.verdict] ?? 0) + 1;
+  return {
+    version: ledger.version,
+    asOf: day(today),
+    summary: { total: entries.length, active: count((e) => e.status === 'active'), due: count((e) => e.due), kept: count((e) => e.status === 'kept'), removed: count((e) => e.status === 'removed'), byVerdict },
+    entries,
+  };
 }
 
 export function resolve(ctx, id, status) {
@@ -372,10 +434,11 @@ function main() {
   else if (command === 'evidence') out = evidence(ctx, new Date(today - Number(opts.days ?? 14) * DAY), today);
   else if (command === 'add') out = add(ctx, today, opts);
   else if (command === 'check') out = check(ctx, today, { id: opts.id, all: opts.all });
+  else if (command === 'status') out = status(ctx, today);
   else if (command === 'resolve') out = resolve(ctx, opts.id, opts.status);
   else if (command === 'list') out = loadLedger(repo).entries;
   else {
-    console.error('Usage: ledger.mjs <setup|disclosure|evidence|add|check|resolve|list> [--repo .] [--days 14] [--today YYYY-MM-DD]');
+    console.error('Usage: ledger.mjs <setup|disclosure|evidence|add|check|status|resolve|list> [--repo .] [--days 14] [--today YYYY-MM-DD]');
     process.exit(2);
   }
   console.log(JSON.stringify(out, null, 2));

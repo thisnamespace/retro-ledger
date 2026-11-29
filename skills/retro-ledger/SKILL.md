@@ -95,6 +95,10 @@ It returns one result for each recorded change whose review date has passed. Rep
 
 Do not describe a change as working unless the verdict is `helped`.
 
+Each result has a `location`. If its `line` is `null`, the rule's text is no longer in the file: someone edited or removed it. Say so, because a verdict about a rule that is gone means little.
+
+If the user only wants to see where things stand, `node LEDGER status` prints the whole ledger with today's verdicts and changes nothing.
+
 ## 2. Gather evidence
 
 ```
@@ -148,8 +152,11 @@ Wait for the user to approve each proposal. For each approved one, make the edit
 ```
 node LEDGER add --friction "Typos needed follow-up commits" \
   --file CLAUDE.md --summary "Run the spell check before committing" \
+  --anchor "Run the spell check before committing" \
   --signal commit-message --pattern "typo"
 ```
+
+`--anchor` is one line of the text you just added to the file, copied exactly. It is how the rule is found again after the file has been edited, so always give one when the change added or edited text. `add` refuses an anchor that is not in the file, which is why the edit comes first. Leave it out only when the change deleted text or has no text of its own.
 
 `--review-days` sets when it is scored (default 14) and `--baseline-days` how far back the baseline looks (default 30). Tell the user the id, the baseline count and the review date. Suggest committing `.retro/ledger.json` together with the change.
 
