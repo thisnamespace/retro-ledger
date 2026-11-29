@@ -78,7 +78,7 @@ test('every command writes inside .retro/ and nowhere else, and leaves the home 
   execFileSync('node', [SCRIPT, 'list', '--repo', repo], { env: { ...process.env, RETRO_LEDGER_HOME: home } });
   assert.deepEqual(snapshot(home), homeBefore);
   const added = Object.keys(snapshot(repo)).filter((f) => !(f in repoBefore)).sort();
-  assert.deepEqual(added, ['.retro/.gitignore', '.retro/ledger.json', '.retro/local.json'].map((f) => f.split('/').join(path.sep)));
+  assert.deepEqual(added, ['.retro/.gitignore', '.retro/audit.jsonl', '.retro/ledger.json', '.retro/local.json'].map((f) => f.split('/').join(path.sep)));
   for (const [file, stamp] of Object.entries(repoBefore)) assert.equal(snapshot(repo)[file], stamp, `${file} was modified`);
 });
 
@@ -165,7 +165,7 @@ test('the files it writes never contain what the user typed', () => {
   evidence(ctx, ...window);
   add(ctx, at('2026-11-01'), { friction: 'Agent rebuilt a component that exists', file: 'CLAUDE.md', summary: 'Look in src/ui first', signal: 'transcript', pattern: 'component' });
   check(ctx, at('2026-11-29'), { all: true });
-  const written = ['ledger.json', 'local.json', '.gitignore'].map((f) => fs.readFileSync(path.join(repo, '.retro', f), 'utf8')).join('\n');
+  const written = ['ledger.json', 'local.json', 'audit.jsonl', '.gitignore'].map((f) => fs.readFileSync(path.join(repo, '.retro', f), 'utf8')).join('\n');
   for (const phrase of TYPED) assert.equal(written.includes(phrase), false, `"${phrase}" was written to .retro/`);
 });
 
@@ -201,7 +201,7 @@ test('disclosure names every folder that is read and every file that is written'
   assert.equal(report.looksFor.length, 6);
   assert.ok(report.looksFor.slice(0, 5).every((p) => p.startsWith(home)), 'looks outside the home folder');
   assert.match(report.looksFor[5], /run only if you enable this source/);
-  assert.deepEqual(report.writes, ['ledger.json', 'local.json', '.gitignore'].map((f) => path.join(repo, '.retro', f)));
+  assert.deepEqual(report.writes, ['ledger.json', 'local.json', 'audit.jsonl', '.gitignore'].map((f) => path.join(repo, '.retro', f)));
   assert.deepEqual(report.sharing, { corrections: 'off', requests: 'off', errors: 'off' });
   assert.match(report.note, /goes to the model enabled in that tool and counts towards the user's token usage/);
   assert.deepEqual(setup(ctx, at('2026-11-29')).disclosure, report);

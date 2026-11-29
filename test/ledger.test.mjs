@@ -165,7 +165,7 @@ test('setup reports what it found, keeps its notes out of git, and remembers dis
   assert.deepEqual(first.git, { status: 'ready', commitsLast30Days: 13 });
   assert.deepEqual(first.using, ['claude-code', 'copilot-vscode']);
   assert.equal(first.sources[0].messages, 6);
-  assert.equal(fs.readFileSync(path.join(repo, '.retro', '.gitignore'), 'utf8'), 'local.json\n');
+  assert.equal(fs.readFileSync(path.join(repo, '.retro', '.gitignore'), 'utf8'), 'local.json\naudit.jsonl\n');
   const off = setup(ctx, at('2026-11-29'), { disable: 'copilot-vscode' });
   assert.deepEqual(off.using, ['claude-code']);
   assert.equal(off.sources[1].status, 'off'); // not looked for, not read
