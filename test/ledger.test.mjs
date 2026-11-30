@@ -165,12 +165,12 @@ test('setup reports what it found, keeps its notes out of git, and remembers dis
   assert.deepEqual(first.git, { status: 'ready', commitsLast30Days: 13 });
   assert.deepEqual(first.using, ['claude-code', 'copilot-vscode']);
   assert.equal(first.sources[0].messages, 6);
-  assert.equal(fs.readFileSync(path.join(repo, '.retro', '.gitignore'), 'utf8'), 'local.json\naudit.jsonl\n');
+  assert.equal(fs.readFileSync(path.join(repo, '.retro', '.gitignore'), 'utf8'), 'local.json\naudit.jsonl\nledger.lock\n');
   const off = setup(ctx, at('2026-11-29'), { disable: 'copilot-vscode' });
   assert.deepEqual(off.using, ['claude-code']);
   assert.equal(off.sources[1].status, 'off'); // not looked for, not read
   assert.equal(off.disclosure.reads.some((r) => r.includes('Copilot')), false);
-  assert.deepEqual(loadLocal(repo).disabled, ['copilot-vscode']);
+  assert.deepEqual(loadLocal(ctx).disabled, ['copilot-vscode']);
   assert.equal(evidence(ctx, ...window).sessions.inWindow, 3);
   assert.deepEqual(setup(ctx, at('2026-11-29')).using, ['claude-code']); // still off on a plain re-run
   assert.deepEqual(setup(ctx, at('2026-11-29'), { enable: 'copilot-vscode' }).using, ['claude-code', 'copilot-vscode']);

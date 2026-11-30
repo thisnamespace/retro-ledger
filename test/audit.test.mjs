@@ -75,15 +75,15 @@ test('evidence logs how much session text went to the model, and none of the tex
 test('setup logs exactly which settings changed', () => {
   const { repo, ctx } = full();
   setup(ctx, at('2026-11-20'));
-  setup(ctx, at('2026-11-20'));
+  setup(ctx, at('2026-11-20')); // changes nothing, so it is not logged
   setup(ctx, at('2026-11-21'), { share: 'corrections', disable: 'copilot-vscode' });
   setup(ctx, at('2026-11-22'), { share: 'none', enable: 'copilot-vscode' });
-  const [first, again, changed, reverted] = lines(repo).map((l) => l.details);
+  assert.equal(lines(repo).length, 3);
+  const [first, changed, reverted] = lines(repo).map((l) => l.details);
   assert.equal(first.firstRun, true);
   assert.deepEqual(first.changes, []);
   assert.deepEqual(first.sharing, { corrections: false, requests: false, errors: false });
-  assert.equal(again.firstRun, false);
-  assert.deepEqual(again.changes, []);
+  assert.equal(changed.firstRun, false);
   assert.deepEqual(changed.changes, [
     { setting: 'share.corrections', from: false, to: true },
     { setting: 'source.copilot-vscode', from: true, to: false },
@@ -115,8 +115,12 @@ test('log reads the history with totals, filters and limits, and writes nothing'
   evidence(ctx, ...window);
   add(ctx, at('2026-11-01'), { ...rule, friction: 'Typos', signal: 'manual' });
   const firstAt = lines(repo)[0].at;
-  fs.appendFileSync(path.join(repo, '.retro', 'audit.jsonl'), 'not json\n');
-  const before = fs.readFileSync(path.join(repo, '.retro', 'audit.jsonl'), 'utf8');
+  // The log it reads is the one on this machine; the copy in .retro/ matches it.
+  const machine = log(ctx).file;
+  assert.ok(!machine.startsWith(repo));
+  assert.equal(fs.readFileSync(machine, 'utf8'), fs.readFileSync(path.join(repo, '.retro', 'audit.jsonl'), 'utf8'));
+  fs.appendFileSync(machine, 'not json\n');
+  const before = fs.readFileSync(machine, 'utf8');
 
   const all = log(ctx);
   assert.equal(all.total, 4);
@@ -128,7 +132,7 @@ test('log reads the history with totals, filters and limits, and writes nothing'
   assert.equal(all.totals.since, firstAt);
   assert.deepEqual(log(ctx, { command: 'evidence' }).entries.map((e) => e.command), ['evidence', 'evidence']);
   assert.deepEqual(log(ctx, { limit: 1 }).entries.map((e) => e.command), ['add']);
-  assert.equal(fs.readFileSync(path.join(repo, '.retro', 'audit.jsonl'), 'utf8'), before);
+  assert.equal(fs.readFileSync(machine, 'utf8'), before);
 
   const empty = history();
   assert.deepEqual(log(ctxFor(empty)).totals.runs, {});
@@ -139,14 +143,14 @@ test('the audit log is kept out of git even when setup has never run, and other 
   const repo = history();
   const ctx = ctxFor(repo);
   add(ctx, at('2026-11-01'), { ...rule, friction: 'x', signal: 'manual' });
-  assert.equal(fs.readFileSync(path.join(repo, '.retro', '.gitignore'), 'utf8'), 'local.json\naudit.jsonl\n');
+  assert.equal(fs.readFileSync(path.join(repo, '.retro', '.gitignore'), 'utf8'), 'local.json\naudit.jsonl\nledger.lock\n');
   const tracked = execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' });
   assert.match(tracked, /\.retro\/ledger\.json/);
   assert.doesNotMatch(tracked, /audit\.jsonl/);
 
   fs.writeFileSync(path.join(repo, '.retro', '.gitignore'), 'notes.md\n');
   decline(ctx, at('2026-11-02'), { friction: 'y', summary: 'z' });
-  assert.equal(fs.readFileSync(path.join(repo, '.retro', '.gitignore'), 'utf8'), 'notes.md\nlocal.json\naudit.jsonl\n');
+  assert.equal(fs.readFileSync(path.join(repo, '.retro', '.gitignore'), 'utf8'), 'notes.md\nlocal.json\naudit.jsonl\nledger.lock\n');
 });
 
 test('if the audit log cannot be written, nothing is printed and nothing is changed', () => {

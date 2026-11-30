@@ -62,7 +62,7 @@ test('once enabled, its sessions join the others, each counted once and labelled
   assert.equal(dejaOf(result).status, 'ready');
   assert.equal(dejaOf(result).sessions, 2); // d1 and s1; the subagent run and the other project are left out
   assert.deepEqual(result.using, ['claude-code', 'deja']);
-  assert.deepEqual(loadLocal(repo).enabled, ['deja']);
+  assert.deepEqual(loadLocal(ctx).enabled, ['deja']);
   assert.match(result.disclosure.runs[1], /because you enabled the "deja" source.*DEJA_OFFLINE=1/);
 
   const report = evidence(ctx, ...window);
@@ -87,7 +87,7 @@ test('switching it off again stops it being run', () => {
   assert.equal(dejaOf(setup(ctx, at('2026-11-20'), { disable: 'deja' })).status, 'available');
   evidence(ctx, ...window);
   assert.equal(calls().length, before);
-  assert.deepEqual(loadLocal(repo).enabled, []);
+  assert.deepEqual(loadLocal(ctx).enabled, []);
 });
 
 test('if deja fails or answers in a newer format, it is marked unreadable and the rest carries on', () => {
@@ -105,4 +105,19 @@ test('if deja fails or answers in a newer format, it is marked unreadable and th
 test('an unknown source name is refused', () => {
   const { ctx } = withDeja(history());
   assert.throws(() => setup(ctx, at('2026-11-20'), { enable: 'dejavu' }), /Unknown source "dejavu"/);
+});
+
+test('deja is run once per command, however many signals need session history', () => {
+  const repo = history();
+  const { ctx, calls } = withDeja(repo, claudeHome(repo));
+  setup(ctx, at('2026-11-20'), { enable: 'deja' });
+  // One read is one `last` and a `show` for each of the two sessions it keeps (d1 and s1).
+  const perRead = 3;
+  // setup reads once although it detects, estimates and discloses.
+  assert.deepEqual(calls().map((c) => c.args[0]), ['last', 'show', 'show']);
+
+  for (const pattern of ['search', 'config', 'rename']) add(ctx, at('2026-11-01'), { friction: pattern, file: 'CLAUDE.md', summary: pattern, signal: 'transcript', pattern });
+  const before = calls().length;
+  check(ctx, at('2026-11-29'), { all: true });
+  assert.equal(calls().length - before, perRead, 'three transcript signals, one read');
 });
