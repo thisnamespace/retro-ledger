@@ -10,6 +10,8 @@ Retro skills read a coding session and suggest changes to `CLAUDE.md`, `AGENTS.m
 
 Early. The ledger, verdicts and git signals are tested, including against a real repository's history. The session readers have only been tested against fixtures, not real session files, so expect rough edges there. `setup` says so when it cannot read a source.
 
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each release. If you installed before 30 November 2026, 0.2.0 moves your choices out of the repository and asks about sharing once more.
+
 ## Install
 
 ```sh
