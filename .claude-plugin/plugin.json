@@ -1,0 +1,11 @@
+{
+  "name": "retro-ledger",
+  "description": "An agent skill for retrospectives that keep score.",
+  "author": {
+    "name": "Michael Day",
+    "url": "https://thisnamespace.com"
+  },
+  "homepage": "https://github.com/thisnamespace/retro-ledger",
+  "repository": "https://github.com/thisnamespace/retro-ledger",
+  "license": "MIT"
+}
