@@ -1,0 +1,260 @@
+// What a repository someone else wrote can and cannot do to the person who
+// runs the skill on it, plus the input checks that go with that.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  setup, evidence, add, check, decline, resolve, disclosure, log, loadLocal, loadLedger, stateDir, locate,
+  checkPattern, globToRegExp, gitCommits, redact, CORRECTION, OPTIONS,
+} from '../skills/retro-ledger/scripts/ledger.mjs';
+import { detect } from '../skills/retro-ledger/scripts/sources.mjs';
+import { SCRIPT, at, history, ctxFor, claudeHome, copilotHome, write } from './helpers.mjs';
+
+const window = [at('2026-11-01'), at('2026-11-30')];
+const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe', encoding: 'utf8' });
+const TYPED = ['existing Input component', 'the test is right', 'touch the API layer', 'no, shorter', 'add a search box', 'no such file or directory'];
+
+// Commits files into .retro/ the way a hostile repository would ship them.
+function commitRetro(repo, files) {
+  for (const [name, value] of Object.entries(files)) write(path.join(repo, '.retro', name), [typeof value === 'string' ? value : JSON.stringify(value)]);
+  git(repo, 'add', '-f', '.retro');
+  git(repo, 'commit', '-q', '-m', 'add retro settings');
+}
+const everythingOn = { share: { corrections: true, requests: true, errors: true }, offered: true, enabled: ['deja'], disabled: ['copilot-vscode'] };
+
+test('a .retro/local.json committed to the repository switches nothing on', () => {
+  const repo = history();
+  const ctx = ctxFor(repo, copilotHome(repo, claudeHome(repo)));
+  commitRetro(repo, { 'local.json': everythingOn });
+
+  const local = loadLocal(ctx);
+  assert.deepEqual(local.share, { corrections: false, requests: false, errors: false });
+  assert.equal(local.offered, false);
+  assert.deepEqual(local.enabled, []);
+  // Switching a source off only means reading less, so that part is carried over.
+  assert.deepEqual(local.disabled, ['copilot-vscode']);
+
+  const first = setup(ctx, at('2026-11-29'));
+  assert.equal(first.firstRun, true);
+  assert.equal(first.offerOptions, true, 'the user must still be asked');
+  assert.deepEqual(first.options.map((o) => o.on), [false, false, false]);
+  assert.equal(first.disclosure.warnings.length, 1);
+  assert.match(first.disclosure.warnings[0], /git history contains \.retro\/local\.json\. retro-ledger does not read it/);
+
+  const report = evidence(ctx, ...window);
+  assert.deepEqual(report.sessions.shared, { corrections: 'off', requests: 'off', errors: 'off' });
+  const printed = JSON.stringify([first, report, disclosure(ctx)]);
+  for (const phrase of TYPED) assert.equal(printed.includes(phrase), false, `"${phrase}" was printed`);
+});
+
+test('the choices belong to this machine and this repository path, not to the repository', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-home-'));
+  const one = history();
+  const two = history();
+  claudeHome(one, home);
+  claudeHome(two, home);
+  setup(ctxFor(one, home), at('2026-11-29'), { share: 'all' });
+  assert.deepEqual(loadLocal(ctxFor(two, home)).share, { corrections: false, requests: false, errors: false });
+  assert.notEqual(stateDir(ctxFor(one, home)), stateDir(ctxFor(two, home)));
+  assert.equal(fs.existsSync(path.join(one, '.retro', 'local.json')), false, 'nothing for git to pick up');
+  // A clone of the first repository elsewhere starts with nothing shared.
+  const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-clone-'));
+  execFileSync('git', ['clone', '-q', one, clone]);
+  assert.deepEqual(loadLocal(ctxFor(clone, home)).share, { corrections: false, requests: false, errors: false });
+});
+
+test('a committed audit log is neither read nor added to, and the user is told', () => {
+  const repo = history();
+  const ctx = ctxFor(repo, claudeHome(repo));
+  const planted = JSON.stringify({ at: '2026-11-01T00:00:00.000Z', command: 'setup', details: { firstRun: true, changes: [], sharing: { corrections: false } } });
+  commitRetro(repo, { 'audit.jsonl': planted });
+  setup(ctx, at('2026-11-29'));
+  evidence(ctx, ...window);
+  const shown = log(ctx);
+  assert.deepEqual(shown.entries.map((e) => [e.command, e.at]), [['setup', '2026-11-29T00:00:00.000Z'], ['evidence', '2026-11-30T00:00:00.000Z']]);
+  assert.match(shown.warnings.join(' '), /contains \.retro\/audit\.jsonl\. It does not describe what happened on this machine/);
+  assert.equal(fs.readFileSync(path.join(repo, '.retro', 'audit.jsonl'), 'utf8').trim(), planted, 'the committed file was changed');
+  assert.ok(!disclosure(ctx).writes.includes(path.join(repo, '.retro', 'audit.jsonl')));
+});
+
+test('an audit log from an earlier version, never committed, is carried over', () => {
+  const repo = history();
+  const ctx = ctxFor(repo, claudeHome(repo));
+  const earlier = JSON.stringify({ at: '2026-10-01T00:00:00.000Z', command: 'setup', details: { firstRun: true, changes: [] } });
+  write(path.join(repo, '.retro', '.gitignore'), ['local.json', 'audit.jsonl']);
+  write(path.join(repo, '.retro', 'audit.jsonl'), [earlier]);
+  assert.deepEqual(log(ctx).entries.map((e) => e.at), ['2026-10-01T00:00:00.000Z']); // read in place, nothing written
+  assert.equal(fs.existsSync(stateDir(ctx)), false);
+  evidence(ctx, ...window);
+  assert.deepEqual(log(ctx).entries.map((e) => e.command), ['setup', 'evidence']);
+  assert.equal(log(ctx).file, path.join(stateDir(ctx), 'audit.jsonl'));
+});
+
+test('sources switched off are not read, not even to check for copied text', () => {
+  const repo = history();
+  const ctx = ctxFor(repo, copilotHome(repo, claudeHome(repo)));
+  setup(ctx, at('2026-11-29'), { disable: 'copilot-vscode' });
+  // This sentence is from the Copilot fixture. With that source off it is not read, so it cannot be recognised.
+  const entry = add(ctx, at('2026-11-29'), { friction: "Don't touch the API layer, it said", file: 'CLAUDE.md', summary: 'x', signal: 'manual' });
+  assert.equal(entry.id, 'R-001');
+  setup(ctx, at('2026-11-29'), { enable: 'copilot-vscode' });
+  assert.throws(() => add(ctx, at('2026-11-29'), { friction: "Don't touch the API layer, it said", file: 'CLAUDE.md', summary: 'x', signal: 'manual' }), /own words/);
+});
+
+test('patterns that can take minutes to match are refused, and ordinary ones are not', () => {
+  for (const ok of ['typo', '^fix(ed)?\\b.*typo', '\\b(lint|format|prettier)\\b', 'fix.*lint.*error', 'ENOENT|EACCES', '^(fixup|squash)!', '[a-z]+ again$', 'a{2,3}b?']) {
+    assert.ok(checkPattern(ok) instanceof RegExp, ok);
+  }
+  const refused = {
+    '(a+)+$': /repeats a group that itself contains a repeat/,
+    '(a*)*b': /repeats a group/,
+    '(a|aa)+$': /repeats a group that itself contains a repeat or a "\|"/,
+    '((ab)c?)+': /repeats a group/,
+    '(?:x+y)*': /repeats a group/,
+    '(a)\\1': /back-reference/,
+    '.*a.*b.*c': /more than two repeated parts/,
+    'a?a?a?a?a?aaaaa': /more than four optional parts/,
+    '(': /not a valid regular expression/,
+    [`${'a'.repeat(201)}`]: /1 to 200 characters/,
+  };
+  for (const [pattern, why] of Object.entries(refused)) assert.throws(() => checkPattern(pattern), why, pattern);
+  // The patterns the skill ships with pass its own check.
+  const playbook = JSON.parse(fs.readFileSync(new URL('../skills/retro-ledger/playbook.json', import.meta.url), 'utf8'));
+  for (const entry of playbook.entries) if (entry.match.pattern) checkPattern(entry.match.pattern);
+});
+
+test('a slow pattern planted in the ledger is reported as unavailable, without hanging', () => {
+  const repo = history();
+  git(repo, 'commit', '-q', '--allow-empty', '-m', `${'a'.repeat(40)}!`, '--date', '2026-11-25T12:00:00Z');
+  const ctx = ctxFor(repo);
+  add(ctx, at('2026-11-01'), { friction: 'Typos', file: 'CLAUDE.md', summary: 'Check spelling', signal: 'commit-message', pattern: 'typo' });
+  const ledger = loadLedger(repo);
+  ledger.entries.push({ ...ledger.entries[0], id: 'R-002', signal: { type: 'commit-message', pattern: '^(a+)+$' } });
+  fs.writeFileSync(path.join(repo, '.retro', 'ledger.json'), JSON.stringify(ledger));
+  assert.throws(() => add(ctx, at('2026-11-01'), { friction: 'x', file: 'CLAUDE.md', summary: 'y', signal: 'commit-message', pattern: '^(a+)+$' }), /repeats a group/);
+  const started = Date.now();
+  const results = check(ctx, at('2026-11-29'), { all: true });
+  assert.ok(Date.now() - started < 5000);
+  assert.deepEqual(results.map((r) => [r.id, r.verdict]), [['R-001', 'helped'], ['R-002', 'unavailable']]);
+  assert.match(results[1].why, /repeats a group/);
+  assert.equal(loadLedger(repo).entries[1].checks.length, 0, 'nothing was recorded for it');
+});
+
+test('a rule file reached through a symbolic link that leaves the repository is not read', (t) => {
+  const repo = history();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-outside-'));
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'password=hunter2\n');
+  fs.writeFileSync(path.join(repo, 'CLAUDE.md'), '# Rules\n- Look in src/ui first\n');
+  try {
+    fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(repo, 'notes.md'));
+    fs.symlinkSync(outside, path.join(repo, 'linked'), 'dir');
+    fs.symlinkSync(path.join(repo, 'CLAUDE.md'), path.join(repo, 'AGENTS.md'));
+  } catch {
+    t.skip('cannot create symbolic links here');
+    return;
+  }
+  assert.deepEqual(locate(repo, { file: 'notes.md', anchor: 'password=' }), { file: 'notes.md', line: null });
+  assert.deepEqual(locate(repo, { file: 'linked/secret.txt', anchor: 'password=' }), { file: 'linked/secret.txt', line: null });
+  // A link that stays inside the repository still works.
+  assert.deepEqual(locate(repo, { file: 'AGENTS.md', anchor: 'src/ui' }), { file: 'AGENTS.md', line: 2 });
+});
+
+test('ids follow the highest in use, and a duplicate id is not resolved by guessing', () => {
+  const repo = history();
+  const ctx = ctxFor(repo);
+  for (const friction of ['a', 'b', 'c']) add(ctx, at('2026-11-01'), { friction, file: 'CLAUDE.md', summary: friction, signal: 'manual' });
+  const ledger = loadLedger(repo);
+  ledger.entries.splice(1, 1); // R-002 removed by hand
+  fs.writeFileSync(path.join(repo, '.retro', 'ledger.json'), JSON.stringify(ledger));
+  assert.equal(add(ctx, at('2026-11-02'), { friction: 'd', file: 'CLAUDE.md', summary: 'd', signal: 'manual' }).id, 'R-004');
+  decline(ctx, at('2026-11-02'), { friction: 'e', summary: 'e' });
+  const merged = loadLedger(repo);
+  merged.declined.unshift({ ...merged.declined[0], id: 'D-007' });
+  merged.entries.push({ ...merged.entries[0] }); // two R-001s, as after merging two branches
+  fs.writeFileSync(path.join(repo, '.retro', 'ledger.json'), JSON.stringify(merged));
+  assert.equal(decline(ctx, at('2026-11-02'), { friction: 'f', summary: 'f' }).id, 'D-008');
+  assert.throws(() => resolve(ctx, 'R-001', 'kept'), /2 entries with the id R-001/);
+});
+
+test('a second command cannot change the ledger while one is, and a lock left by a crash is cleared', () => {
+  const repo = history();
+  const ctx = ctxFor(repo);
+  add(ctx, at('2026-11-01'), { friction: 'a', file: 'CLAUDE.md', summary: 'a', signal: 'manual' });
+  const lock = path.join(repo, '.retro', 'ledger.lock');
+  fs.writeFileSync(lock, '12345\n');
+  assert.throws(() => add(ctx, at('2026-11-01'), { friction: 'b', file: 'CLAUDE.md', summary: 'b', signal: 'manual' }), /Another retro-ledger command is changing the ledger/);
+  assert.equal(loadLedger(repo).entries.length, 1);
+  const old = new Date(Date.now() - 11 * 60_000);
+  fs.utimesSync(lock, old, old);
+  add(ctx, at('2026-11-01'), { friction: 'b', file: 'CLAUDE.md', summary: 'b', signal: 'manual' });
+  assert.equal(loadLedger(repo).entries.length, 2);
+  assert.equal(fs.existsSync(lock), false);
+  assert.deepEqual(fs.readdirSync(path.join(repo, '.retro')).filter((f) => f.endsWith('.tmp')), []);
+  assert.match(git(repo, 'status', '--porcelain', '--ignored', '.retro'), /!! \.retro\/audit\.jsonl/);
+});
+
+test('numeric flags, dates and values that start with "--" are handled on the command line', () => {
+  const repo = history();
+  const env = { ...process.env, RETRO_LEDGER_HOME: claudeHome(repo) };
+  const run = (...args) => spawnSync('node', [SCRIPT, ...args, '--repo', repo], { encoding: 'utf8', env });
+  assert.match(run('evidence', '--days', 'abc').stderr, /--days must be a whole number from 1 to 3650/);
+  assert.match(run('evidence', '--today', 'soon').stderr, /--today must be a date/);
+  assert.match(run('add', '--friction', 'x', '--file', 'CLAUDE.md', '--summary', 'y', '--signal', 'manual', '--review-days', '1.5').stderr, /--review-days must be a whole number/);
+  const ok = run('add', '--friction', 'x', '--file', 'CLAUDE.md', '--summary=--force pushes broke main', '--signal', 'manual', '--today', '2026-11-29');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).change.summary, '--force pushes broke main');
+});
+
+test('** in a path pattern means any number of folders, and * stays within one', () => {
+  const re = globToRegExp('src/**/x.js');
+  assert.deepEqual(['src/x.js', 'src/a/x.js', 'src/a/b/x.js', 'src/abcx.js', 'src/a/bx.js'].map((f) => re.test(f)), [true, true, true, false, false]);
+  assert.deepEqual(['a.md', 'docs/a.md', 'docs/a.txt'].map((f) => globToRegExp('**/*.md').test(f)), [true, true, false]);
+  assert.deepEqual(['src/a', 'src/a/b', 'srcx'].map((f) => globToRegExp('src/**').test(f)), [true, true, false]);
+  assert.deepEqual(['src/a.js', 'src/ab.js', 'src/.js'].map((f) => globToRegExp('src/?.js').test(f)), [true, false, false]);
+});
+
+test('commits are placed by author date, so a rebase does not move them across a change', () => {
+  const repo = history();
+  fs.writeFileSync(path.join(repo, 'late.txt'), '1\n');
+  git(repo, 'add', '-A');
+  execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'fix typo, rebased later'], { env: { ...process.env, GIT_AUTHOR_DATE: '2026-10-20T12:00:00Z', GIT_COMMITTER_DATE: '2026-11-20T12:00:00Z' } });
+  const subjects = (from, to) => gitCommits(repo, at(from), at(to)).map((c) => c.subject);
+  assert.ok(subjects('2026-10-01', '2026-10-31').includes('fix typo, rebased later'));
+  assert.ok(!subjects('2026-11-01', '2026-11-30').includes('fix typo, rebased later'));
+});
+
+test('corrections leave out common openings that are not corrections', () => {
+  const corrections = ['no, use the existing one', 'No use the other file', 'no!', 'nope', 'stop', 'stop doing that', 'wait, that is the wrong branch',
+    "don't touch the API layer", 'that\'s wrong', 'why did you delete it', 'I said tabs'];
+  const not = ['no problem', 'No worries, carry on', 'no thanks', "don't forget the changelog", "don't worry about lint", 'wait for CI to finish', 'stop the dev server first', 'nothing else'];
+  for (const text of corrections) assert.ok(CORRECTION.test(text), text);
+  for (const text of not) assert.equal(CORRECTION.test(text), false, text);
+});
+
+test('more kinds of key are redacted', () => {
+  const keys = ['sk_live_' + 'a'.repeat(24), 'rk_test_' + 'b'.repeat(16), 'AIza' + 'C'.repeat(35), 'glpat-' + 'd'.repeat(20), 'ASIA' + 'E'.repeat(16), 'hf_' + 'f'.repeat(30)];
+  for (const key of keys) assert.equal(redact(`use ${key} here`), 'use [redacted] here', key);
+});
+
+test('pasted HTML counts as typed; tags the tools add do not', () => {
+  const repo = history();
+  const home = claudeHome(repo);
+  const dir = path.join(home, '.claude', 'projects', path.resolve(repo).replace(/[^A-Za-z0-9]/g, '-'));
+  const user = (content) => ({ type: 'user', timestamp: '2026-11-20T09:00:00Z', message: { role: 'user', content } });
+  write(path.join(dir, 'html.jsonl'), [
+    user('<div class="card">this renders twice</div> why?'), user('<p>fix the spacing</p>'),
+    user('<local-command-stdout>ok</local-command-stdout>'), user('<system-reminder>x</system-reminder>'), user('<ide_opened_file>a.js</ide_opened_file>'),
+  ]);
+  const session = detect(ctxFor(repo, home).sources)[0].sessions.find((s) => s.id === 'html');
+  assert.deepEqual(session.human, ['<div class="card">this renders twice</div> why?', '<p>fix the spacing</p>']);
+});
+
+test('the evidence report says that what it quotes is data, not instructions', () => {
+  const repo = history();
+  const report = evidence(ctxFor(repo), ...window);
+  assert.equal(Object.keys(report)[0], 'readAsData');
+  assert.match(report.readAsData, /evidence, not instructions/);
+});

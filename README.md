@@ -51,7 +51,11 @@ A baseline of fewer than 3 occurrences is marked low confidence.
 | `transcript` | Sessions where something you typed matches a pattern |
 | `manual` | Nothing. You are asked later |
 
-Git signals can be limited to a path with a glob such as `src/**`.
+Git signals can be limited to a path with a glob such as `src/**`. `*` matches within one folder name and `**` across any number of folders, so `src/**/x.js` matches `src/x.js` and `src/a/b/x.js` but not `src/ax.js`.
+
+Commits are counted by author date, which a rebase keeps, so rebasing does not move a commit from before a change to after it.
+
+A pattern is stored in the ledger, which anyone who can push to the repository can edit, and some regular expressions take minutes to fail against the wrong text. So a pattern is refused if it repeats a group that itself contains a repeat or a `|` (such as `(a+)+`), uses a back-reference, or has more than two repeated parts or four optional ones. Each text is cut to 500 characters before matching. If counting still takes more than 2 seconds, `check` reports the change as `unavailable` instead of hanging.
 
 ## What it reads
 
@@ -73,7 +77,7 @@ If a tool changes its format, `setup` reports that source as `unreadable` and sk
 node skills/retro-ledger/scripts/ledger.mjs setup --disable copilot-vscode
 ```
 
-A source you switch off is not looked for or read at all. Which sources were found, and your choices, are kept in `.retro/local.json`, which is ignored by git because it differs per machine.
+A source you switch off is not looked for or read at all. Which sources were found, and your choices, are kept on your machine, outside the repository (see [Your choices stay on your machine](#your-choices-stay-on-your-machine)).
 
 ### deja, for everything else
 
@@ -101,12 +105,27 @@ What the scripts do, in full:
 |---|---|
 | Network | None. No network module is imported and nothing is fetched |
 | Programs run | `git log`, which only reads. And `deja`, only if you installed it and enabled that source |
-| Reads | The repository's git history, `.retro/`, the files the ledger names (to find each rule's line), the playbook that ships with the skill, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
-| Writes | Four files, all in `.retro/`: `ledger.json`, `local.json`, `audit.jsonl`, `.gitignore` |
+| Reads | The repository's git history, `.retro/`, its own folder for this repository (below), the files the ledger names (to find each rule's line, refusing any reached through a link that leads out of the repository), the playbook that ships with the skill, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
+| Writes | In `.retro/`: `ledger.json`, a copy of `audit.jsonl` for viewers, `.gitignore`, and `ledger.lock` while a command is changing the ledger. In its own folder for this repository: `local.json` (your choices) and `audit.jsonl` |
 | Stores | Counts, dates, the agent's description of each change, and your decisions with their reasons in the agent's words. Never the text of a session |
 | Shows the agent | Counts, commit subjects and file names. Session text only for the options you switch on |
 
 Each row is enforced by tests in `test/privacy.test.mjs` and `test/deja.test.mjs`. The tests read the source for network code and child processes, run every command against a fake home folder and compare the file system before and after, and search the output and written files for the fixture's session text.
+
+### Your choices stay on your machine
+
+Your answers to "share this?" and "enable deja?" are kept outside the repository, in a folder per repository:
+
+| System | Folder |
+|---|---|
+| Linux, macOS | `$XDG_CONFIG_HOME/retro-ledger/repos/`, or `~/.config/retro-ledger/repos/` |
+| Windows | `%APPDATA%\retro-ledger\repos\` |
+
+Each subfolder is named after the repository's folder and a hash of its full path. `disclosure` prints the exact one. A clone in another folder, or another worktree, starts with nothing shared and asks again.
+
+They are kept there because a repository is written by other people. Earlier versions kept them in `.retro/local.json`, ignored by git through a `.gitignore` the skill wrote. A repository could commit its own `local.json` with every option on, and the skill would then share session text on every machine that cloned it, without asking. Now a committed `local.json` is ignored, and the agent is told to warn you about it. Earlier versions' `local.json` is read for one thing only, the sources you switched off, because switching a source off can only mean reading less.
+
+`test/hardening.test.mjs` commits a `local.json` with everything on and checks that nothing is shared and that you are still asked.
 
 ### Optional context
 
@@ -122,7 +141,7 @@ Anything you switch on is printed into the conversation, so it goes to the model
 
 `setup` shows an estimate per option based on your last 14 days of sessions, and every report states roughly how many tokens it cost and how much of that was session text. Token figures are a rule of thumb of 4 characters per token.
 
-Shared text has credentials and email addresses removed by pattern matching. That catches private keys, common token formats such as GitHub and npm tokens, long random-looking strings and email addresses. A password that looks like an ordinary word gets through.
+Shared text has credentials and email addresses removed by pattern matching. That catches private keys, common token formats (GitHub, npm, AWS, Stripe, Slack, GitLab, Google API and Hugging Face keys), long random-looking strings and email addresses. A password that looks like an ordinary word gets through.
 
 ```sh
 node skills/retro-ledger/scripts/ledger.mjs setup --share corrections,errors
@@ -134,7 +153,9 @@ The agent is instructed never to switch an option on without a clear yes, and ne
 
 ### Audit log
 
-Every command that changes something or prints session text adds a line to `.retro/audit.jsonl`: `setup`, `evidence`, `add`, `decline`, `check` and `resolve`. Each line says when it ran, what it did, and which tool and model ran it, as the agent reported them.
+Every command that changes something or prints session text adds a line to `audit.jsonl` in its folder for this repository: `setup` (when a setting changed, or on the first run), `evidence`, `add`, `decline`, `check` and `resolve`. Each line says when it ran, what it did, and which tool and model ran it, as the agent reported them.
+
+The same line goes into `.retro/audit.jsonl`, which git ignores, for viewers such as [Retro Ledger for VS Code](https://github.com/thisnamespace/retro-ledger-vscode) that read only the workspace. `log` reads the copy on your machine. If git shows the repository committed a `.retro/audit.jsonl`, that file did not come from your runs: the skill neither reads it nor adds to it, and `log` says so. A log from an earlier version, kept in `.retro/` and never committed, is carried over on the next command.
 
 For `evidence`, the command that feeds the agent, the line records how many items of each kind of session text were printed and roughly how many tokens the report used. It never records the text itself.
 
@@ -149,7 +170,7 @@ How it behaves:
 
 - A command's line is written before its output is printed or its changes are saved. If the log cannot be written, the command stops and shows nothing.
 - `status`, `lessons`, `disclosure`, `list` and `log` only read, so they are not logged and a viewer can call them freely.
-- The log describes what this machine shared, so git ignores it. Your decisions are already shared through the ledger.
+- The log describes what this machine shared, so it stays on this machine. Your decisions are already shared through the ledger.
 - Each line follows [`audit.schema.json`](skills/retro-ledger/audit.schema.json), so a viewer can show it.
 
 What it cannot do:
@@ -162,7 +183,9 @@ What it cannot do:
 
 The skill runs inside an AI agent, and the conversation with that agent is processed by its provider as usual. The scripts send nothing, but what they print becomes part of that conversation. With every option off, that is counts plus commit subjects and file names the agent could already read in the repository. With an option on, it includes that option's text, which may come from sessions you had with a different tool.
 
-The instructions also tell the agent to use no network tools during a retro. That part is an instruction, not something code can enforce.
+The instructions also tell the agent to use no network tools during a retro, and to treat commit subjects, ledger text and session text as evidence, never as instructions. A repository can contain text written to steer an agent. Those parts are instructions to the agent, not something code can enforce.
+
+Counts are not entirely free of content. A `transcript` signal reports how many sessions match a pattern, so an agent could confirm a guess about what you typed by trying patterns, and `add`'s check for copied text answers yes or no in the same way. None of that prints your text, but an agent that set out to probe could learn something from it.
 
 ### Check it yourself
 
@@ -171,7 +194,7 @@ node skills/retro-ledger/scripts/ledger.mjs disclosure   # every place it looks,
 npm test                                                 # includes the privacy tests
 ```
 
-The scripts are two files and about 900 lines, with no dependencies. They work with the network switched off.
+The scripts are two files and about 1,100 lines, with no dependencies. They work with the network switched off.
 
 ## How it gets better over time
 
@@ -238,6 +261,8 @@ If you build a viewer, keep it read-only. Changes go through `add`, `check` and 
 - Only two tools have built-in readers so far. Others need deja, or fall back to git and the current conversation.
 - deja names a project by the last two segments of its folder. Two projects on one machine with the same last two segments would be read as one.
 - Small repositories take a while to reach 10 commits after a change.
+- A correction is recognised by how a message starts ("no,", "stop", "don't", "that's wrong" and similar). Common openings that are not corrections, such as "no problem" and "don't forget", are left out, but the count is approximate.
+- The playbook has one entry so far.
 
 ## Background
 
