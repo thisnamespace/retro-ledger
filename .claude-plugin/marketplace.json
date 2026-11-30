@@ -1,0 +1,15 @@
+{
+  "name": "thisnamespace",
+  "description": "Plugins by thisnamespace.",
+  "owner": {
+    "name": "Michael Day",
+    "url": "https://thisnamespace.com"
+  },
+  "plugins": [
+    {
+      "name": "retro-ledger",
+      "source": "./",
+      "description": "An agent skill for retrospectives that keep score."
+    }
+  ]
+}
