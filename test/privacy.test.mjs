@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evidence, add, check, status, decline, lessons, resolve, setup, disclosure, redact, loadLocal, OPTIONS } from '../skills/retro-ledger/scripts/ledger.mjs';
+import { evidence, add, check, status, decline, lessons, resolve, setup, disclosure, redact, loadLocal, stateDir, OPTIONS } from '../skills/retro-ledger/scripts/ledger.mjs';
 import { SCRIPT, at, history, ctxFor, claudeHome, copilotHome } from './helpers.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('../skills/retro-ledger/scripts/', import.meta.url));
@@ -36,7 +36,8 @@ function snapshot(dir) {
 }
 
 test('the scripts import nothing but local, built-in modules', () => {
-  const allowed = new Set(['node:child_process', 'node:fs', 'node:os', 'node:path', 'node:url', './sources.mjs']);
+  // node:crypto is used only to name the per-machine folder after a hash of the repository's path.
+  const allowed = new Set(['node:child_process', 'node:crypto', 'node:fs', 'node:os', 'node:path', 'node:url', './sources.mjs']);
   for (const { name, code } of sources) {
     const imported = [...code.matchAll(/\bfrom\s+['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|\brequire\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1] ?? m[2] ?? m[3]);
     assert.ok(imported.length > 0, `${name}: no imports found, the check is not looking at the right thing`);
@@ -59,7 +60,7 @@ test('the only programs the scripts can run are git log and the opt-in deja sour
   assert.equal(/\beval\s*\(|new Function\b|process\.binding|\bdlopen\b/.test(all), false);
 });
 
-test('every command writes inside .retro/ and nowhere else, and leaves the home folder untouched', () => {
+test('every command writes inside .retro/ and its own folder for this repository, and nowhere else', () => {
   const repo = history();
   const home = copilotHome(repo, claudeHome(repo));
   const ctx = ctxFor(repo, home);
@@ -76,9 +77,14 @@ test('every command writes inside .retro/ and nowhere else, and leaves the home 
   resolve(ctx, 'R-001', 'kept', { today: at('2026-11-29'), reason: 'Fix-ups stopped' });
   lessons(ctx);
   execFileSync('node', [SCRIPT, 'list', '--repo', repo], { env: { ...process.env, RETRO_LEDGER_HOME: home } });
-  assert.deepEqual(snapshot(home), homeBefore);
+  // In the home folder, only the two files in the per-machine folder are new, and nothing else changed.
+  const state = path.relative(home, stateDir(ctx));
+  assert.ok(state.startsWith(path.join('.config', 'retro-ledger', 'repos') + path.sep), state);
+  const homeAfter = snapshot(home);
+  assert.deepEqual(Object.keys(homeAfter).filter((f) => !(f in homeBefore)).sort(), [path.join(state, 'audit.jsonl'), path.join(state, 'local.json')]);
+  for (const [file, stamp] of Object.entries(homeBefore)) assert.equal(homeAfter[file], stamp, `${file} in the home folder was modified`);
   const added = Object.keys(snapshot(repo)).filter((f) => !(f in repoBefore)).sort();
-  assert.deepEqual(added, ['.retro/.gitignore', '.retro/audit.jsonl', '.retro/ledger.json', '.retro/local.json'].map((f) => f.split('/').join(path.sep)));
+  assert.deepEqual(added, ['.retro/.gitignore', '.retro/audit.jsonl', '.retro/ledger.json'].map((f) => f.split('/').join(path.sep)));
   for (const [file, stamp] of Object.entries(repoBefore)) assert.equal(snapshot(repo)[file], stamp, `${file} was modified`);
 });
 
@@ -87,7 +93,7 @@ test('with every option off, no text from any session is printed', () => {
   const ctx = ctxFor(repo, copilotHome(repo, claudeHome(repo)));
   const printed = JSON.stringify([setup(ctx, at('2026-11-29')), evidence(ctx, ...window), disclosure(ctx)]);
   for (const phrase of TYPED) assert.equal(printed.includes(phrase), false, `"${phrase}" was printed with every option off`);
-  assert.deepEqual(loadLocal(repo).share, { corrections: false, requests: false, errors: false });
+  assert.deepEqual(loadLocal(ctx).share, { corrections: false, requests: false, errors: false });
   assert.equal(evidence(ctx, ...window).size.ofWhichSessionText, 0);
 });
 
@@ -137,7 +143,7 @@ test('setup explains each option, estimates its cost, and asks only until the us
   assert.equal(none.offerOptions, false);
   assert.deepEqual(none.options.map((o) => o.approxTokensPerRetro), [null, null, null]); // no sessions to estimate from
   assert.deepEqual(none.options.map((o) => o.atMostTokens), [1200, 1400, 1400]);
-  assert.deepEqual(loadLocal(declined.repo).share, { corrections: false, requests: false, errors: false });
+  assert.deepEqual(loadLocal(declined).share, { corrections: false, requests: false, errors: false });
   assert.throws(() => setup(ctx, at('2026-11-29'), { share: 'everything' }), /Unknown option/);
   assert.throws(() => setup(ctx, at('2026-11-29'), { share: true }), /Unknown option/);
 });
@@ -165,8 +171,11 @@ test('the files it writes never contain what the user typed', () => {
   evidence(ctx, ...window);
   add(ctx, at('2026-11-01'), { friction: 'Agent rebuilt a component that exists', file: 'CLAUDE.md', summary: 'Look in src/ui first', signal: 'transcript', pattern: 'component' });
   check(ctx, at('2026-11-29'), { all: true });
-  const written = ['ledger.json', 'local.json', 'audit.jsonl', '.gitignore'].map((f) => fs.readFileSync(path.join(repo, '.retro', f), 'utf8')).join('\n');
-  for (const phrase of TYPED) assert.equal(written.includes(phrase), false, `"${phrase}" was written to .retro/`);
+  const written = [
+    ...['ledger.json', 'audit.jsonl', '.gitignore'].map((f) => path.join(repo, '.retro', f)),
+    ...['local.json', 'audit.jsonl'].map((f) => path.join(stateDir(ctx), f)),
+  ].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  for (const phrase of TYPED) assert.equal(written.includes(phrase), false, `"${phrase}" was written to a file`);
 });
 
 test('add refuses a description that copies text from a session', () => {
@@ -193,15 +202,21 @@ test('disclosure names every folder that is read and every file that is written'
   const report = disclosure(ctx);
   assert.match(report.network, /^None\./);
   assert.deepEqual(report.runs, ['git log (read-only), on this repository']);
-  assert.equal(report.reads.length, 6);
-  assert.match(report.reads[3], /playbook\.json \(the playbook that ships with the skill\)/);
-  assert.match(report.reads[2], /Files in this repository that the ledger names/);
+  assert.equal(report.reads.length, 7);
+  assert.match(report.reads[2], /your choices and the audit log for this repository, on this machine/);
+  assert.match(report.reads[3], /Files in this repository that the ledger names/);
+  assert.match(report.reads[4], /playbook\.json \(the playbook that ships with the skill\)/);
   assert.ok(report.reads.some((r) => r.startsWith(path.join(home, '.claude', 'projects')) && r.includes('Claude Code')));
   assert.ok(report.reads.some((r) => r.includes(path.join('workspaceStorage', 'aaa111')) && r.includes('Copilot')));
   assert.equal(report.looksFor.length, 6);
   assert.ok(report.looksFor.slice(0, 5).every((p) => p.startsWith(home)), 'looks outside the home folder');
   assert.match(report.looksFor[5], /run only if you enable this source/);
-  assert.deepEqual(report.writes, ['ledger.json', 'local.json', 'audit.jsonl', '.gitignore'].map((f) => path.join(repo, '.retro', f)));
+  assert.deepEqual(report.writes, [
+    path.join(stateDir(ctx), 'local.json'),
+    path.join(stateDir(ctx), 'audit.jsonl'),
+    ...['ledger.json', 'audit.jsonl', '.gitignore', 'ledger.lock'].map((f) => path.join(repo, '.retro', f)),
+  ]);
+  assert.deepEqual(report.warnings, []);
   assert.deepEqual(report.sharing, { corrections: 'off', requests: 'off', errors: 'off' });
   assert.match(report.note, /goes to the model enabled in that tool and counts towards the user's token usage/);
   assert.deepEqual(setup(ctx, at('2026-11-29')).disclosure, report);
