@@ -1,0 +1,39 @@
+# Changelog
+
+Installs follow `main`, so a tag marks a point worth naming, not a separate build. Dates are UTC.
+
+## 0.2.0, 30 November 2026
+
+The first tagged release. If you installed the skill from `main` before 30 November, read the first section.
+
+### If you used it before
+
+- Your choices are now kept on your machine, outside the repository, in `~/.config/retro-ledger/repos/` (`%APPDATA%\retro-ledger\repos\` on Windows). The skill asks about sharing once more, because the old `.retro/local.json` could have come from the repository. Sources you switched off stay off.
+- The audit log moves to the same folder. An old `.retro/audit.jsonl` that git shows was never committed is carried over on the next command. A copy of each new line still goes into `.retro/audit.jsonl` for viewers such as the VS Code extension.
+- Start every retro with `setup`. It's quick, and a run that changes nothing isn't logged.
+- `.retro/.gitignore` gains `ledger.lock`.
+
+### Fixed
+
+- A repository could commit `.retro/local.json` with sharing switched on, and the skill would then share session text without asking. A committed `local.json` is now ignored, and the agent warns you about it.
+- A committed `.retro/audit.jsonl` is neither read nor added to.
+- Commit subjects, ledger text and session text are treated as data. The evidence report says so, and SKILL.md tells the agent not to follow instructions it finds in them.
+- Patterns that can take minutes to match, such as `(a+)+`, are refused. `check` reports a change whose pattern can't be counted as `unavailable` instead of hanging.
+- Rule files reached through a symbolic link that leads out of the repository aren't read.
+- The check for copied text no longer reads session sources you switched off.
+- New ids follow the highest in use, so they don't repeat after an entry is removed. If two entries share an id, for example after merging two branches, `resolve` stops instead of guessing.
+- Two runs can't change the ledger at once: commands that write it hold `.retro/ledger.lock`.
+- `--days abc` and similar give a clear error. A value that starts with `--` can be written as `--name=value`.
+- In path patterns, `src/**/x.js` no longer matches `src/ax.js`, and `?` matches one character.
+- Commits are counted by author date, so a rebase doesn't move them from before a change to after it.
+- "No problem", "don't forget" and "wait for CI" no longer count as corrections. Pasted HTML counts as something you typed.
+- Stripe, Google API, GitLab, AWS session and Hugging Face keys are removed from shared text.
+- Session history, and deja if you use it, is read once per command, not once per signal.
+
+### Added
+
+- The repository is a Claude plugin marketplace, so the skill installs as a plugin in Claude Code and the desktop app.
+
+## Before 0.2.0, 29 November 2026
+
+The first version on `main`: the ledger and its verdicts, git and session signals, readers for Claude Code and GitHub Copilot Chat plus deja if you switch it on, opt-in sharing with token estimates, recorded decisions and lessons, the playbook, the audit log, and JSON Schemas for the ledger, audit log and playbook.
