@@ -18,8 +18,12 @@ const list = (dir, test) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(tes
 const blank = (source, file) => ({ source, id: path.basename(file).replace(/\.jsonl?$/, ''), start: null, human: [], errors: [], interruptions: 0, toolErrors: 0 });
 // Tool output arrives as a string, a list of text blocks, or an object with a message.
 const asText = (value) => (typeof value === 'string' ? value : Array.isArray(value) ? value.map((b) => b?.text ?? '').join('\n') : typeof value?.message === 'string' ? value.message : '').trim();
-// Text wrapped in <...> is written by the tool, not typed by the person.
-const typed = (text) => typeof text === 'string' && text.trim() && !text.trim().startsWith('<');
+// Text that opens with a tag such as <command-name> or <system-reminder> was
+// written by the tool, not typed by the person. Those tags have a "-" or "_"
+// in the name and no attributes, so pasted HTML such as <div class="x"> or
+// <p> still counts as typed.
+const TOOL_TAG = /^<[a-z]+[-_][\w-]*>/i;
+const typed = (text) => typeof text === 'string' && text.trim() && !TOOL_TAG.test(text.trim());
 
 // ---- Claude Code -----------------------------------------------------------
 // One folder of .jsonl transcripts per project under ~/.claude/projects, named
@@ -238,8 +242,8 @@ export function detect(ctx, prefs = {}) {
 
 // Every session from every source in use that started in the window. A session
 // reported by two sources is counted once, from whichever is listed first.
-export function readSessions(ctx, from, to, prefs = {}) {
-  const detected = detect(ctx, prefs);
+// `detected` lets a caller that already ran detect() reuse what it read.
+export function readSessions(ctx, from, to, prefs = {}, detected = detect(ctx, prefs)) {
   const seen = new Set();
   const sessions = detected.filter((d) => d.enabled && d.status === 'ready').flatMap((d) => d.sessions)
     .filter((s) => s.start && s.start >= from && s.start <= to && !seen.has(s.id) && seen.add(s.id));
