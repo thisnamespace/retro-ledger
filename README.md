@@ -16,6 +16,15 @@ Early. The ledger, verdicts and git signals are tested, including against a real
 npx skills add thisnamespace/retro-ledger
 ```
 
+This repository is also a Claude plugin marketplace. In Claude Code:
+
+```sh
+/plugin marketplace add thisnamespace/retro-ledger
+/plugin install retro-ledger@thisnamespace
+```
+
+In the Claude desktop app, open Customize, then Plugins, choose Add marketplace and enter `thisnamespace/retro-ledger`. Plugins run in Cowork and Claude Code, not in Chat. No version is pinned, so updating the marketplace pulls the latest commit on `main`. Installed as a plugin, the command is `/retro-ledger:retro-ledger`.
+
 Or copy `skills/retro-ledger` into `.claude/skills/` or `.github/skills/` in your repository. It follows the Agent Skills standard, so the same folder works in Claude Code, in VS Code with GitHub Copilot, and in other agents that load skills.
 
 Needs Node 18 or later and git. No dependencies, and nothing to configure: the first run works out which tools you use.
