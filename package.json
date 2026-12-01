@@ -5,7 +5,8 @@
   "description": "An agent skill for retrospectives that keep score.",
   "license": "MIT",
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=lcov.info test/*.test.mjs"
   },
   "engines": {
     "node": ">=18"
