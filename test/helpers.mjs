@@ -106,6 +106,13 @@ export function copilotHome(repo, home = emptyHome(), userDir = path.join('.conf
 }
 
 
+// The JSON Schema name for a value's type.
+function typeOf(value) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return Number.isInteger(value) ? 'integer' : typeof value;
+}
+
 // Enough of JSON Schema to check the files this project publishes: the
 // keywords its schema files use. Returns a list of problems, empty when valid.
 export function validate(value, schema, root = schema, where = '$') {
@@ -115,7 +122,7 @@ export function validate(value, schema, root = schema, where = '$') {
     return attempts.some((errors) => !errors.length) ? [] : [`${where}: matches none of the allowed shapes`];
   }
   const errors = [];
-  const type = value === null ? 'null' : Array.isArray(value) ? 'array' : Number.isInteger(value) ? 'integer' : typeof value;
+  const type = typeOf(value);
   if (schema.type && schema.type !== type && !(schema.type === 'number' && type === 'integer')) return [`${where}: expected ${schema.type}, got ${type}`];
   if ('const' in schema && value !== schema.const) errors.push(`${where}: expected ${schema.const}`);
   if (schema.enum && !schema.enum.includes(value)) errors.push(`${where}: ${JSON.stringify(value)} is not one of ${schema.enum.join(', ')}`);
