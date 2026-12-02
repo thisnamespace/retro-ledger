@@ -42,7 +42,7 @@ const MIN_COMMITS = 10; // fewer than this after a change is too little to judge
 const MIN_SESSIONS = 5;
 
 // Default pattern for commits that clean up after an earlier one.
-export const FIXUP = /^(fixup!|squash!)|\b(oops|typo|forgot|fix (lint|build|tests?|ci|types?)|try again|actually fix)\b/i;
+export const FIXUP = /(?:^(fixup!|squash!))|(?:\b(oops|typo|forgot|fix (lint|build|tests?|ci|types?)|try again|actually fix)\b)/i;
 // Human messages that usually mean the agent went the wrong way. Common
 // openings that are not corrections, such as "no problem", "don't forget"
 // and "wait for CI", are left out.
@@ -52,13 +52,13 @@ export const CORRECTION = /^(no(?:[,.!]|$| (?!(?:problem|worries|rush|need|thank
 // of folders: `src/**/x.js` matches src/x.js and src/a/b/x.js, not src/ax.js.
 export function globToRegExp(glob) {
   const body = String(glob)
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*\//g, '\u0000')
-    .replace(/\*\*/g, '\u0001')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\?/g, '[^/]')
-    .replace(/\u0000/g, '(?:.*/)?')
-    .replace(/\u0001/g, '.*');
+    .replace(/[.+^${}()|[\]\\]/g, String.raw`\$&`)
+    .replaceAll('**/', '\u0000')
+    .replaceAll('**', '\u0001')
+    .replaceAll('*', '[^/]*')
+    .replaceAll('?', '[^/]')
+    .replaceAll('\u0000', '(?:.*/)?')
+    .replaceAll('\u0001', '.*');
   return new RegExp(`^${body}$`);
 }
 
@@ -73,6 +73,14 @@ export function globToRegExp(glob) {
 const PATTERN_MAX = 200;
 const PATTERN_TEXT_MAX = 500;
 const PATTERN_BUDGET_MS = 2000;
+
+// The most times a quantifier lets its part repeat. `q` is the match for
+// `?`, `*`, `+`, `{n}`, `{n,}` or `{n,m}`.
+function quantifierMax(q) {
+  if (q[1]) return q[1] === '?' ? 1 : Infinity;
+  if (q[3] === undefined) return Number(q[2]);
+  return q[4] === '' ? Infinity : Number(q[4]);
+}
 
 export function checkPattern(pattern) {
   if (typeof pattern !== 'string' || !pattern || pattern.length > PATTERN_MAX) throw new Error(`--pattern must be 1 to ${PATTERN_MAX} characters`);
@@ -91,7 +99,7 @@ export function checkPattern(pattern) {
       frames.push({ repeats: false, alternation: false });
       continue;
     }
-    if (c === '|') { frames[frames.length - 1].alternation = true; continue; }
+    if (c === '|') { frames.at(-1).alternation = true; continue; }
     if (c === '\\') {
       if (/[1-9k]/.test(pattern[i + 1] ?? '')) refuse('uses a back-reference');
       i++;
@@ -102,20 +110,20 @@ export function checkPattern(pattern) {
       while (i < pattern.length && pattern[i] !== ']') i += pattern[i] === '\\' ? 2 : 1;
     } else if (c === ')') {
       group = frames.pop();
-      const parent = frames[frames.length - 1];
+      const parent = frames.at(-1);
       parent.repeats ||= group.repeats;
       parent.alternation ||= group.alternation;
     }
     const q = pattern.slice(i + 1).match(/^(?:([*+?])|\{(\d+)(,(\d*))?\})\??/);
     if (!q) continue;
     i += q[0].length;
-    const max = q[1] ? (q[1] === '?' ? 1 : Infinity) : q[3] === undefined ? Number(q[2]) : q[4] === '' ? Infinity : Number(q[4]);
-    if (max <= 1) { optional++; frames[frames.length - 1].repeats = true; continue; }
+    const max = quantifierMax(q);
+    if (max <= 1) { optional++; frames.at(-1).repeats = true; continue; }
     if (group && (group.repeats || group.alternation)) refuse('repeats a group that itself contains a repeat or a "|"');
     repeated++;
-    frames[frames.length - 1].repeats = true;
+    frames.at(-1).repeats = true;
   }
-  if (repeated > 2) refuse('has more than two repeated parts, such as .* or \\w+');
+  if (repeated > 2) refuse(String.raw`has more than two repeated parts, such as .* or \w+`);
   if (optional > 4) refuse('has more than four optional parts');
   return re;
 }
@@ -302,9 +310,11 @@ export function warnings(ctx) {
   return out;
 }
 
+const byText = (a, b) => a.localeCompare(b);
+
 // Session history is read once per command, however many signals need it.
 function detectedFor(ctx, prefs) {
-  const key = JSON.stringify([[...(prefs.disabled ?? [])].sort(), [...(prefs.enabled ?? [])].sort()]);
+  const key = JSON.stringify([[...(prefs.disabled ?? [])].sort(byText), [...(prefs.enabled ?? [])].sort(byText)]);
   let found = ctx.cache?.get(key);
   if (!found) { found = detect(ctx.sources, prefs); ctx.cache?.set(key, found); }
   return found;
@@ -480,7 +490,9 @@ export function setup(ctx, today, { disable, enable, share, unshare } = {}) {
   ctx = once(ctx);
   const local = loadLocal(ctx);
   const ids = (value) => {
-    const names = value === 'all' ? Object.keys(OPTIONS) : value === 'none' || !value ? [] : String(value).split(',').map((x) => x.trim());
+    let names = [];
+    if (value === 'all') names = Object.keys(OPTIONS);
+    else if (value && value !== 'none') names = String(value).split(',').map((x) => x.trim());
     for (const name of names) if (!OPTIONS[name]) throw new Error(`Unknown option "${name}". Choose from: ${Object.keys(OPTIONS).join(', ')}, all, none`);
     return names;
   };
@@ -634,7 +646,7 @@ export function locate(repo, change) {
 function ownWords(ctx, today, ...texts) {
   const written = texts.filter(Boolean).join('\n').toLowerCase();
   const { sessions } = sessionsIn(ctx, new Date(0), today);
-  const quoted = sessions.flatMap((s) => [...s.human, ...s.errors]).find((m) => m.length >= 25 && written.includes(m.slice(0, 80).toLowerCase()));
+  const quoted = sessions.flatMap((s) => [...s.human, ...s.errors]).some((m) => m.length >= 25 && written.includes(m.slice(0, 80).toLowerCase()));
   if (quoted) throw new Error('Describe it in your own words. The text contains something copied from a session, which the ledger never stores.');
 }
 const checkKind = (kind) => {
@@ -685,7 +697,9 @@ export function add(ctx, today, opts) {
 
 // A whole number within a range, for numeric flags.
 function whole(value, name, min, max) {
-  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  let n = Number.NaN;
+  if (typeof value === 'number') n = value;
+  else if (typeof value === 'string' && value.trim() !== '') n = Number(value);
   if (!Number.isInteger(n) || n < min || n > max) throw new Error(`--${name} must be a whole number from ${min} to ${max}`);
   return n;
 }
