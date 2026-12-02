@@ -17,7 +17,11 @@ const parse = (text) => { try { return JSON.parse(text); } catch { return null; 
 const list = (dir, test) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(test).map((n) => path.join(dir, n)) : []);
 const blank = (source, file) => ({ source, id: path.basename(file).replace(/\.jsonl?$/, ''), start: null, human: [], errors: [], interruptions: 0, toolErrors: 0 });
 // Tool output arrives as a string, a list of text blocks, or an object with a message.
-const asText = (value) => (typeof value === 'string' ? value : Array.isArray(value) ? value.map((b) => b?.text ?? '').join('\n') : typeof value?.message === 'string' ? value.message : '').trim();
+function asText(value) {
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value)) return value.map((b) => b?.text ?? '').join('\n').trim();
+  return typeof value?.message === 'string' ? value.message.trim() : '';
+}
 // Text that opens with a tag such as <command-name> or <system-reminder> was
 // written by the tool, not typed by the person. Those tags have a "-" or "_"
 // in the name and no attributes, so pasted HTML such as <div class="x"> or
@@ -46,7 +50,8 @@ const claudeCode = {
       if (!session.start && entry.timestamp) session.start = new Date(entry.timestamp);
       if (entry.type !== 'user' || entry.isMeta || entry.isSidechain) continue;
       const content = entry.message?.content;
-      const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : [];
+      let blocks = Array.isArray(content) ? content : [];
+      if (typeof content === 'string') blocks = [{ type: 'text', text: content }];
       for (const block of blocks) {
         if (block.type === 'tool_result' && block.is_error) {
           session.toolErrors++;
@@ -70,9 +75,9 @@ const claudeCode = {
 // and `setup` reports "unreadable" when files exist but no messages come out.
 function userDataDirs({ home, env, platform }) {
   const editions = ['Code', 'Code - Insiders', 'VSCodium'];
-  const base = platform === 'win32' ? env.APPDATA ?? path.join(home, 'AppData', 'Roaming')
-    : platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
-      : env.XDG_CONFIG_HOME ?? path.join(home, '.config');
+  let base = env.XDG_CONFIG_HOME ?? path.join(home, '.config');
+  if (platform === 'win32') base = env.APPDATA ?? path.join(home, 'AppData', 'Roaming');
+  else if (platform === 'darwin') base = path.join(home, 'Library', 'Application Support');
   return [...editions.map((e) => path.join(base, e, 'User')), path.join(home, '.vscode-server', 'data', 'User')];
 }
 
