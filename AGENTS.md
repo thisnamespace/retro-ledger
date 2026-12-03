@@ -10,3 +10,23 @@ Without the skill, follow its main rules:
 - Don't put a bold label in front of an ordinary sentence.
 - Name a source or drop the claim.
 - Use British spelling.
+
+# Standards for every change
+
+Run `npm test` before each commit. It needs Node 18 or later and no install.
+
+## Security and privacy
+
+`test/privacy.test.mjs`, `test/hardening.test.mjs` and `test/deja.test.mjs` hold the promises in the README's Privacy section. Never weaken or delete one of them. The scripts make no network connection, run nothing but `git log` and the opt-in `deja`, and have no dependencies. Keep it that way.
+
+## Backwards compatibility
+
+`ledger.schema.json` is version 1 and only gains optional fields. Each command keeps its name, its flags and the names in the JSON it prints. Node 18 stays supported. A change that breaks any of these needs the owner to ask for it, and a changelog entry that says so.
+
+## Performance
+
+`checkPattern`'s limits and the 2-second budget for counting stay as they are. Add no dependency.
+
+## Accessibility
+
+There is no interface here: the output is JSON for an agent, and the docs are plain text and tables. Say "does not apply" in a pull request unless the change adds something a person operates.
