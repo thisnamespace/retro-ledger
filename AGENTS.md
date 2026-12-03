@@ -21,6 +21,8 @@ Commit subjects follow [Conventional Commits](https://www.conventionalcommits.or
 
 Use `feat` or `fix` for anything a person or agent running the skill would notice, such as `fix(ledger): Refuse a pattern with a nested repeat`. A breaking change has `!` before the colon and a `BREAKING CHANGE:` footer that says what breaks. The backwards compatibility rule below still decides whether it may be made.
 
+When a commit holds a choice a reader would question, add a trailer that says who made it. `Human-Decision:` is a choice the owner made, and ends with where the owner said it: the issue, a review comment or the session. `Agent-Decision:` is a choice nobody had made, so the agent made it; say what was chosen and what was turned down. Most commits need neither. Never write `Human-Decision` for something the owner did not say.
+
 ## Security and privacy
 
 `test/privacy.test.mjs`, `test/hardening.test.mjs` and `test/deja.test.mjs` hold the promises in the README's Privacy section. Never weaken or delete one of them. The scripts make no network connection, run nothing but `git log` and the opt-in `deja`, and have no dependencies. Keep it that way.
