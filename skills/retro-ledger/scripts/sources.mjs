@@ -29,6 +29,23 @@ function asText(value) {
 const TOOL_TAG = /^<[a-z]+[-_][\w-]*>/i;
 const typed = (text) => typeof text === 'string' && text.trim() && !TOOL_TAG.test(text.trim());
 
+// A user message's content is a string or a list of blocks; this always gives the list.
+function contentBlocks(content) {
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
+  return Array.isArray(content) ? content : [];
+}
+
+// One block of a Claude Code user message: a failed tool result, an interruption, or typed text.
+function readClaudeBlock(session, block) {
+  if (block.type === 'tool_result' && block.is_error) {
+    session.toolErrors++;
+    if (asText(block.content)) session.errors.push(asText(block.content));
+  }
+  if (block.type !== 'text' || !block.text) return;
+  if (block.text.trim().startsWith('[Request interrupted')) session.interruptions++;
+  else if (typed(block.text)) session.human.push(block.text.trim());
+}
+
 // ---- Claude Code -----------------------------------------------------------
 // One folder of .jsonl transcripts per project under ~/.claude/projects, named
 // after the project's absolute path with non-alphanumeric characters as "-".
@@ -49,18 +66,7 @@ const claudeCode = {
       if (!entry) continue;
       if (!session.start && entry.timestamp) session.start = new Date(entry.timestamp);
       if (entry.type !== 'user' || entry.isMeta || entry.isSidechain) continue;
-      const content = entry.message?.content;
-      let blocks = Array.isArray(content) ? content : [];
-      if (typeof content === 'string') blocks = [{ type: 'text', text: content }];
-      for (const block of blocks) {
-        if (block.type === 'tool_result' && block.is_error) {
-          session.toolErrors++;
-          if (asText(block.content)) session.errors.push(asText(block.content));
-        }
-        if (block.type !== 'text' || !block.text) continue;
-        if (block.text.trim().startsWith('[Request interrupted')) session.interruptions++;
-        else if (typed(block.text)) session.human.push(block.text.trim());
-      }
+      for (const block of contentBlocks(entry.message?.content)) readClaudeBlock(session, block);
     }
     return session;
   },
@@ -94,6 +100,42 @@ function collectRequests(value, out = [], depth = 0) {
   return out;
 }
 
+// The newer store: one typed event per line.
+function readTranscript(session, file) {
+  for (const line of readLines(file)) {
+    const event = parse(line);
+    if (!event) continue;
+    if (!session.start && event.timestamp) session.start = new Date(event.timestamp);
+    const data = event.data ?? event;
+    if (event.type === 'user.message') {
+      const text = [data.content, data.text, data.message, data.prompt].find((v) => typeof v === 'string');
+      if (typed(text)) session.human.push(text.trim());
+    } else if (event.type === 'tool.execution_complete' && (data.success === false || data.error)) {
+      session.toolErrors++;
+      if (asText(data.error)) session.errors.push(asText(data.error));
+    }
+  }
+}
+
+const creationDate = (doc) => doc?.creationDate || doc?.v?.creationDate;
+
+// The older store: a whole session as JSON, or a log of changes as JSON lines.
+function readChatSessions(session, file) {
+  const docs = file.endsWith('.jsonl') ? readLines(file).map(parse) : [parse(fs.readFileSync(file, 'utf8'))];
+  const seen = new Set();
+  for (const doc of docs) {
+    if (!session.start && creationDate(doc)) session.start = new Date(creationDate(doc));
+    for (const request of collectRequests(doc)) {
+      const text = typeof request.message === 'string' ? request.message : request.message?.text;
+      const key = request.requestId ?? text;
+      if (!typed(text) || seen.has(key)) continue;
+      seen.add(key);
+      session.human.push(text.trim());
+      if (!session.start && request.timestamp) session.start = new Date(request.timestamp);
+    }
+  }
+}
+
 const copilotVsCode = {
   id: 'copilot-vscode',
   label: 'GitHub Copilot Chat (VS Code)',
@@ -122,36 +164,8 @@ const copilotVsCode = {
   },
   read(file) {
     const session = blank(this.id, file);
-    if (file.includes(`${path.sep}transcripts${path.sep}`)) {
-      for (const line of readLines(file)) {
-        const event = parse(line);
-        if (!event) continue;
-        if (!session.start && event.timestamp) session.start = new Date(event.timestamp);
-        const data = event.data ?? event;
-        if (event.type === 'user.message') {
-          const text = [data.content, data.text, data.message, data.prompt].find((v) => typeof v === 'string');
-          if (typed(text)) session.human.push(text.trim());
-        } else if (event.type === 'tool.execution_complete' && (data.success === false || data.error)) {
-          session.toolErrors++;
-          if (asText(data.error)) session.errors.push(asText(data.error));
-        }
-      }
-    } else {
-      const docs = file.endsWith('.jsonl') ? readLines(file).map(parse) : [parse(fs.readFileSync(file, 'utf8'))];
-      const seen = new Set();
-      for (const doc of docs) {
-        if (!session.start && doc?.creationDate) session.start = new Date(doc.creationDate);
-        if (!session.start && doc?.v?.creationDate) session.start = new Date(doc.v.creationDate);
-        for (const request of collectRequests(doc)) {
-          const text = typeof request.message === 'string' ? request.message : request.message?.text;
-          const key = request.requestId ?? text;
-          if (!typed(text) || seen.has(key)) continue;
-          seen.add(key);
-          session.human.push(text.trim());
-          if (!session.start && request.timestamp) session.start = new Date(request.timestamp);
-        }
-      }
-    }
+    if (file.includes(`${path.sep}transcripts${path.sep}`)) readTranscript(session, file);
+    else readChatSessions(session, file);
     // Older files carry no date of their own; fall back to when the file last changed.
     if (!session.start && session.human.length) session.start = fs.statSync(file).mtime;
     return session;
