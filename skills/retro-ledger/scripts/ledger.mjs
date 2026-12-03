@@ -116,6 +116,34 @@ const groupPrefixLength = (pattern, open) =>
 
 const quantifierAt = (pattern, i) => pattern.slice(i).match(/^(?:([*+?])|\{(\d+)(,(\d*))?\})\??/);
 
+// One part of a pattern, starting at `i`: where it ends, the group that closes
+// there if it is a ")", and whether a quantifier after it counts. Opening a
+// group and "|" update the frames but are not parts a quantifier applies to.
+function readPart(pattern, i, frames, refuse) {
+  const c = pattern[i];
+  if (c === '(') {
+    frames.push({ repeats: false, alternation: false });
+    return { end: i + groupPrefixLength(pattern, i), group: null, quantifiable: false };
+  }
+  if (c === '|') {
+    frames.at(-1).alternation = true;
+    return { end: i, group: null, quantifiable: false };
+  }
+  if (c === '\\') {
+    if (/[1-9k]/.test(pattern[i + 1] ?? '')) refuse('uses a back-reference');
+    return { end: i + 1, group: null, quantifiable: true };
+  }
+  if (c === '[') return { end: classEnd(pattern, i), group: null, quantifiable: true };
+  if (c === ')') {
+    const group = frames.pop();
+    const parent = frames.at(-1);
+    parent.repeats ||= group.repeats;
+    parent.alternation ||= group.alternation;
+    return { end: i, group, quantifiable: true };
+  }
+  return { end: i, group: null, quantifiable: true };
+}
+
 export function checkPattern(pattern) {
   if (typeof pattern !== 'string' || !pattern || pattern.length > PATTERN_MAX) throw new Error(`--pattern must be 1 to ${PATTERN_MAX} characters`);
   let re;
@@ -134,30 +162,12 @@ export function checkPattern(pattern) {
     counts.repeated++;
   };
 
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i];
-    let group = null;
-    if (c === '(') {
-      i += groupPrefixLength(pattern, i);
-      frames.push({ repeats: false, alternation: false });
-      continue;
-    }
-    if (c === '|') { frames.at(-1).alternation = true; continue; }
-    if (c === '\\') {
-      if (/[1-9k]/.test(pattern[i + 1] ?? '')) refuse('uses a back-reference');
-      i++;
-    } else if (c === '[') {
-      i = classEnd(pattern, i);
-    } else if (c === ')') {
-      group = frames.pop();
-      const parent = frames.at(-1);
-      parent.repeats ||= group.repeats;
-      parent.alternation ||= group.alternation;
-    }
-    const q = quantifierAt(pattern, i + 1);
-    if (!q) continue;
-    i += q[0].length;
-    quantify(q, group);
+  let i = 0;
+  while (i < pattern.length) {
+    const { end, group, quantifiable } = readPart(pattern, i, frames, refuse);
+    const q = quantifiable ? quantifierAt(pattern, end + 1) : null;
+    if (q) quantify(q, group);
+    i = end + 1 + (q ? q[0].length : 0);
   }
   if (counts.repeated > 2) refuse(String.raw`has more than two repeated parts, such as .* or \w+`);
   if (counts.optional > 4) refuse('has more than four optional parts');
@@ -288,7 +298,8 @@ function withLedgerLock(repo, fn) {
 
 // The next id after the highest in use, so ids are never reused.
 const nextId = (prefix, items) => {
-  const highest = Math.max(0, ...items.map((e) => Number(String(e.id).match(/^[A-Z]-(\d+)$/)?.[1] ?? 0)));
+  const number = (id) => (/^[A-Z]-\d+$/.test(id) ? Number(id.slice(2)) : 0); // "R-012" gives 12
+  const highest = Math.max(0, ...items.map((e) => number(String(e.id))));
   return `${prefix}-${String(highest + 1).padStart(3, '0')}`;
 };
 
