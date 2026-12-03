@@ -82,6 +82,8 @@ Session history from each tool it can find for this project:
 
 The agent also uses the conversation it is in, so a tool with no reader still gets a retro.
 
+In a Claude cloud session, such as Claude Code on the web, session history covers the current session at most. Each session runs on a new machine, so no earlier session's history is there to read. The history folder is also named after the directory the session started in, so when that isn't the repository's own folder, `setup` reports Claude Code as `not-found` even for the current session. The git signals work as usual. See [#7](https://github.com/thisnamespace/retro-ledger/issues/7).
+
 If a tool changes its format, `setup` reports that source as `unreadable` and skips it instead of counting zero. To leave a source out yourself:
 
 ```sh
