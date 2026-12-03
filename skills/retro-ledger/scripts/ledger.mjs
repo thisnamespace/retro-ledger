@@ -41,12 +41,31 @@ export const KINDS = ['instruction', 'check', 'removal', 'other'];
 const MIN_COMMITS = 10; // fewer than this after a change is too little to judge
 const MIN_SESSIONS = 5;
 
+// Matches when any one of the patterns does. Each pattern stays short enough
+// to read on its own.
+const anyOf = (patterns) => ({ test: (text) => patterns.some((re) => re.test(text)) });
+
 // Default pattern for commits that clean up after an earlier one.
-export const FIXUP = /(?:^(fixup!|squash!))|(?:\b(oops|typo|forgot|fix (lint|build|tests?|ci|types?)|try again|actually fix)\b)/i;
+export const FIXUP = anyOf([
+  /^(?:fixup|squash)!/i,
+  /\b(?:oops|typo|forgot|try again|actually fix)\b/i,
+  /\bfix (?:lint|build|tests?|ci|types?)\b/i,
+]);
 // Human messages that usually mean the agent went the wrong way. Common
 // openings that are not corrections, such as "no problem", "don't forget"
 // and "wait for CI", are left out.
-export const CORRECTION = /^(no(?:[,.!]|$| (?!(?:problem|worries|rush|need|thanks|idea)\b))|nope\b|stop(?:[,.!]|$| (?:it|that|there|now|doing)\b)|wait(?:[,.!]|$| (?!(?:for|until|till)\b))|undo\b|revert\b|that'?s (wrong|not)|not what|i (said|told|asked)|don'?t\b(?! (?:forget|worry|bother|mind)\b)|why did you)/i;
+export const CORRECTION = anyOf([
+  /^no(?:[,.!]|$| (?!(?:problem|worries|rush|need|thanks|idea)\b))/i,
+  /^nope\b/i,
+  /^stop(?:[,.!]|$| (?:it|that|there|now|doing)\b)/i,
+  /^wait(?:[,.!]|$| (?!(?:for|until|till)\b))/i,
+  /^(?:undo|revert)\b/i,
+  /^that'?s (?:wrong|not)/i,
+  /^not what/i,
+  /^i (?:said|told|asked)/i,
+  /^don'?t\b(?! (?:forget|worry|bother|mind)\b)/i,
+  /^why did you/i,
+]);
 
 // `*` matches within one folder name, `?` one character, and `**` any number
 // of folders: `src/**/x.js` matches src/x.js and src/a/b/x.js, not src/ax.js.
@@ -82,20 +101,44 @@ function quantifierMax(q) {
   return q[4] === '' ? Infinity : Number(q[4]);
 }
 
+// Where a character class that opens at `start` ends: the index of its "]".
+function classEnd(pattern, start) {
+  let i = start + 1;
+  if (pattern[i] === '^') i++;
+  if (pattern[i] === ']') i++;
+  while (i < pattern.length && pattern[i] !== ']') i += pattern[i] === '\\' ? 2 : 1;
+  return i;
+}
+
+// How many characters after a "(" say what kind of group it is, as in (?: or (?<name>.
+const groupPrefixLength = (pattern, open) =>
+  pattern.slice(open + 1).match(/^\?(?:[:=!]|<[=!]|<[A-Za-z_$][\w$]*>)/)?.[0].length ?? 0;
+
+const quantifierAt = (pattern, i) => pattern.slice(i).match(/^(?:([*+?])|\{(\d+)(,(\d*))?\})\??/);
+
 export function checkPattern(pattern) {
   if (typeof pattern !== 'string' || !pattern || pattern.length > PATTERN_MAX) throw new Error(`--pattern must be 1 to ${PATTERN_MAX} characters`);
   let re;
   try { re = new RegExp(pattern, 'i'); } catch (error) { throw new Error(`--pattern is not a valid regular expression: ${error.message}`); }
   const refuse = (why) => { throw new Error(`--pattern ${why}, which can make matching very slow. Use a simpler pattern.`); };
+  // One frame per open group: whether it holds a repeat, and whether it holds a "|".
   const frames = [{ repeats: false, alternation: false }];
-  let repeated = 0;
-  let optional = 0;
+  const counts = { repeated: 0, optional: 0 };
+
+  // A quantifier `q` applies to what came just before it, which is `group` if a group closed there.
+  const quantify = (q, group) => {
+    const frame = frames.at(-1);
+    frame.repeats = true;
+    if (quantifierMax(q) <= 1) { counts.optional++; return; }
+    if (group && (group.repeats || group.alternation)) refuse('repeats a group that itself contains a repeat or a "|"');
+    counts.repeated++;
+  };
+
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i];
     let group = null;
     if (c === '(') {
-      const prefix = pattern.slice(i + 1).match(/^\?(?:[:=!]|<[=!]|<[A-Za-z_$][\w$]*>)/);
-      if (prefix) i += prefix[0].length;
+      i += groupPrefixLength(pattern, i);
       frames.push({ repeats: false, alternation: false });
       continue;
     }
@@ -104,27 +147,20 @@ export function checkPattern(pattern) {
       if (/[1-9k]/.test(pattern[i + 1] ?? '')) refuse('uses a back-reference');
       i++;
     } else if (c === '[') {
-      i++;
-      if (pattern[i] === '^') i++;
-      if (pattern[i] === ']') i++;
-      while (i < pattern.length && pattern[i] !== ']') i += pattern[i] === '\\' ? 2 : 1;
+      i = classEnd(pattern, i);
     } else if (c === ')') {
       group = frames.pop();
       const parent = frames.at(-1);
       parent.repeats ||= group.repeats;
       parent.alternation ||= group.alternation;
     }
-    const q = pattern.slice(i + 1).match(/^(?:([*+?])|\{(\d+)(,(\d*))?\})\??/);
+    const q = quantifierAt(pattern, i + 1);
     if (!q) continue;
     i += q[0].length;
-    const max = quantifierMax(q);
-    if (max <= 1) { optional++; frames.at(-1).repeats = true; continue; }
-    if (group && (group.repeats || group.alternation)) refuse('repeats a group that itself contains a repeat or a "|"');
-    repeated++;
-    frames.at(-1).repeats = true;
+    quantify(q, group);
   }
-  if (repeated > 2) refuse(String.raw`has more than two repeated parts, such as .* or \w+`);
-  if (optional > 4) refuse('has more than four optional parts');
+  if (counts.repeated > 2) refuse(String.raw`has more than two repeated parts, such as .* or \w+`);
+  if (counts.optional > 4) refuse('has more than four optional parts');
   return re;
 }
 
@@ -654,10 +690,8 @@ const checkKind = (kind) => {
   return kind;
 };
 
-export function add(ctx, today, opts) {
-  ctx = once(ctx);
-  return withLedgerLock(ctx.repo, () => {
-  const ledger = loadLedger(ctx.repo);
+// The signal an `add` measures, from its flags. A pattern is checked before it is stored.
+function signalFrom(opts) {
   const signal = { type: opts.signal };
   if (opts.pattern) signal.pattern = opts.pattern;
   if (opts.path) signal.path = opts.path;
@@ -666,6 +700,23 @@ export function add(ctx, today, opts) {
     if (!signal.pattern) throw new Error(`--pattern is required for ${signal.type}`);
     checkPattern(signal.pattern);
   }
+  return signal;
+}
+
+// Refuses an entry that is missing a field or points at a file or line that is not there.
+function checkNewEntry(repo, entry) {
+  if (!entry.friction || !entry.change.file || !entry.change.summary) throw new Error('--friction, --file and --summary are required');
+  if (!insideRepo(repo, entry.change.file)) throw new Error('--file must be a path inside this repository');
+  if (entry.change.anchor === undefined) return;
+  if (entry.change.anchor.includes('\n')) throw new Error('--anchor must be a single line');
+  if (locate(repo, entry.change).line === null) throw new Error(`--anchor must be text that appears in ${entry.change.file}. Make the edit first, then record it.`);
+}
+
+export function add(ctx, today, opts) {
+  ctx = once(ctx);
+  return withLedgerLock(ctx.repo, () => {
+  const ledger = loadLedger(ctx.repo);
+  const signal = signalFrom(opts);
   const baselineDays = whole(opts['baseline-days'] ?? 30, 'baseline-days', 1, 3650);
   const reviewDays = whole(opts['review-days'] ?? 14, 'review-days', 0, 3650);
   const baseline = signal.type === 'manual' ? null : measure(signal, new Date(today - baselineDays * DAY), today, ctx);
@@ -681,12 +732,7 @@ export function add(ctx, today, opts) {
     checks: [],
     status: 'active',
   };
-  if (!entry.friction || !entry.change.file || !entry.change.summary) throw new Error('--friction, --file and --summary are required');
-  if (!insideRepo(ctx.repo, entry.change.file)) throw new Error('--file must be a path inside this repository');
-  if (entry.change.anchor !== undefined) {
-    if (entry.change.anchor.includes('\n')) throw new Error('--anchor must be a single line');
-    if (locate(ctx.repo, entry.change).line === null) throw new Error(`--anchor must be text that appears in ${entry.change.file}. Make the edit first, then record it.`);
-  }
+  checkNewEntry(ctx.repo, entry);
   ownWords(ctx, today, entry.friction, entry.change.summary);
   ledger.entries.push(entry);
   audit(ctx, today, 'add', { id: entry.id, file: entry.change.file, kind: entry.change.kind ?? null, signal: entry.signal.type, playbook: entry.playbook ?? null, baseline: entry.baseline && { count: entry.baseline.count, total: entry.baseline.total, unit: entry.baseline.unit } });
@@ -821,11 +867,8 @@ export function decline(ctx, today, opts) {
   });
 }
 
-// What this repository's own history of decisions says about what works here.
-// Read-only. The agent reads it before proposing anything.
-export function lessons(ctx) {
-  const ledger = loadLedger(ctx.repo);
-  const declined = ledger.declined ?? [];
+// For each kind of change: how many were recorded, scored, kept, removed and declined.
+function tallyByKind(ledger) {
   const byKind = {};
   const row = (kind) => (byKind[kind ?? 'unspecified'] ??= { recorded: 0, helped: 0, noEffect: 0, kept: 0, removed: 0, declined: 0 });
   for (const entry of ledger.entries) {
@@ -837,7 +880,12 @@ export function lessons(ctx) {
     if (entry.status === 'kept') r.kept++;
     if (entry.status === 'removed') r.removed++;
   }
-  for (const d of declined) row(d.proposal.kind).declined++;
+  for (const d of ledger.declined ?? []) row(d.proposal.kind).declined++;
+  return byKind;
+}
+
+// A kind needs at least three scored changes, two thirds of them one way, to give a lesson.
+function kindGuidance(byKind) {
   const guidance = [];
   for (const [kind, r] of Object.entries(byKind)) {
     const scored = r.helped + r.noEffect;
@@ -845,6 +893,16 @@ export function lessons(ctx) {
     if (r.helped * 3 >= scored * 2) guidance.push(`Changes of kind "${kind}" have helped ${r.helped} of ${scored} times here. Prefer them.`);
     if (r.noEffect * 3 >= scored * 2) guidance.push(`Changes of kind "${kind}" have made no difference ${r.noEffect} of ${scored} times here. Propose one only on strong evidence.`);
   }
+  return guidance;
+}
+
+// What this repository's own history of decisions says about what works here.
+// Read-only. The agent reads it before proposing anything.
+export function lessons(ctx) {
+  const ledger = loadLedger(ctx.repo);
+  const declined = ledger.declined ?? [];
+  const byKind = tallyByKind(ledger);
+  const guidance = kindGuidance(byKind);
   if (declined.length) guidance.push('Do not propose again anything listed under "declined" unless the evidence has clearly changed, and say so if you do.');
   return {
     byKind,
