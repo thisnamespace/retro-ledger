@@ -113,24 +113,39 @@ function collectRequests(value, out = [], depth = 0) {
   return out;
 }
 
+// One event of the newer store: a message typed by the person, or a failed tool call.
+function readTranscriptEvent(session, event) {
+  const data = event.data ?? event;
+  if (event.type === 'user.message') {
+    const text = [data.content, data.text, data.message, data.prompt].find((v) => typeof v === 'string');
+    if (typed(text)) session.human.push(text.trim());
+  } else if (event.type === 'tool.execution_complete' && (data.success === false || data.error)) {
+    session.toolErrors++;
+    if (asText(data.error)) session.errors.push(asText(data.error));
+  }
+}
+
 // The newer store: one typed event per line.
 function readTranscript(session, file) {
   for (const line of readLines(file)) {
     const event = parse(line);
     if (!event) continue;
     if (!session.start && event.timestamp) session.start = new Date(event.timestamp);
-    const data = event.data ?? event;
-    if (event.type === 'user.message') {
-      const text = [data.content, data.text, data.message, data.prompt].find((v) => typeof v === 'string');
-      if (typed(text)) session.human.push(text.trim());
-    } else if (event.type === 'tool.execution_complete' && (data.success === false || data.error)) {
-      session.toolErrors++;
-      if (asText(data.error)) session.errors.push(asText(data.error));
-    }
+    readTranscriptEvent(session, event);
   }
 }
 
 const creationDate = (doc) => doc?.creationDate || doc?.v?.creationDate;
+
+// One request of the older store, counted once however many times the log repeats it.
+function readChatRequest(session, request, seen) {
+  const text = typeof request.message === 'string' ? request.message : request.message?.text;
+  const key = request.requestId ?? text;
+  if (!typed(text) || seen.has(key)) return;
+  seen.add(key);
+  session.human.push(text.trim());
+  if (!session.start && request.timestamp) session.start = new Date(request.timestamp);
+}
 
 // The older store: a whole session as JSON, or a log of changes as JSON lines.
 function readChatSessions(session, file) {
@@ -138,14 +153,7 @@ function readChatSessions(session, file) {
   const seen = new Set();
   for (const doc of docs) {
     if (!session.start && creationDate(doc)) session.start = new Date(creationDate(doc));
-    for (const request of collectRequests(doc)) {
-      const text = typeof request.message === 'string' ? request.message : request.message?.text;
-      const key = request.requestId ?? text;
-      if (!typed(text) || seen.has(key)) continue;
-      seen.add(key);
-      session.human.push(text.trim());
-      if (!session.start && request.timestamp) session.start = new Date(request.timestamp);
-    }
+    for (const request of collectRequests(doc)) readChatRequest(session, request, seen);
   }
 }
 
