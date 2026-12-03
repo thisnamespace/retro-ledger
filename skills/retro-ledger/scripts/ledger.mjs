@@ -501,6 +501,7 @@ export function disclosure(ctx) {
       'Files in this repository that the ledger names, to find the line each rule is on',
       `${PLAYBOOK} (the playbook that ships with the skill)`,
       ...found.filter((x) => !x.optIn).flatMap((x) => x.locations.map((dir) => `${dir} (${x.label} sessions)`)),
+      ...found.filter((x) => x.listed).map((x) => `${x.listed} (the names of its folders, counted to explain why no ${x.label} history was found; none are shown or opened)`),
     ],
     looksFor: probes(ctx.sources),
     writes: [

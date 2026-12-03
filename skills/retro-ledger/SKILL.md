@@ -42,7 +42,7 @@ When `firstRun` is true, tell the user the result in a sentence or two. Otherwis
 |---|---|
 | `ready` | Name the tool and how many sessions were read |
 | `unreadable` | History was found but could not be read, probably because the tool changed its format. It will be skipped |
-| `not-found` | Nothing to say unless every source is missing |
+| `not-found` | Nothing to say unless every source is missing. If it has a `note`, give it: it says why nothing was found |
 | `off` | The user switched it off. It is not looked for or read |
 | `available` | Only for `deja`: it is installed but not in use. See below |
 
