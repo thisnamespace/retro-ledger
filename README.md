@@ -82,7 +82,7 @@ Session history from each tool it can find for this project:
 
 The agent also uses the conversation it is in, so a tool with no reader still gets a retro.
 
-In a Claude cloud session, such as Claude Code on the web, session history covers the current session at most. Each session runs on a new machine, so no earlier session's history is there to read. The history folder is also named after the directory the session started in, so when that isn't the repository's own folder, `setup` reports Claude Code as `not-found` even for the current session. The git signals work as usual. See [#7](https://github.com/thisnamespace/retro-ledger/issues/7).
+In a Claude cloud session, such as Claude Code on the web, session history covers the current session at most. Each session runs on a new machine, so no earlier session's history is there to read. The history folder is also named after the directory the session started in, so when that isn't the repository's own folder, `setup` reports Claude Code as `not-found` even for the current session. The git signals work as usual. `setup` says which of these it is: it counts the other folders in `~/.claude/projects/` without showing their names. See [#7](https://github.com/thisnamespace/retro-ledger/issues/7).
 
 If a tool changes its format, `setup` reports that source as `unreadable` and skips it instead of counting zero. To leave a source out yourself:
 
@@ -118,7 +118,7 @@ What the scripts do, in full:
 |---|---|
 | Network | None. No network module is imported and nothing is fetched |
 | Programs run | `git log`, which only reads. And `deja`, only if you installed it and enabled that source |
-| Reads | The repository's git history, `.retro/`, its own folder for this repository (below), the files the ledger names (to find each rule's line, refusing any reached through a link that leads out of the repository), the playbook that ships with the skill, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only |
+| Reads | The repository's git history, `.retro/`, its own folder for this repository (below), the files the ledger names (to find each rule's line, refusing any reached through a link that leads out of the repository), the playbook that ships with the skill, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only. When it finds no Claude Code history for this repository, the names of the folders in `~/.claude/projects/`, to count them. None is shown or opened |
 | Writes | In `.retro/`: `ledger.json`, a copy of `audit.jsonl` for viewers, `.gitignore`, and `ledger.lock` while a command is changing the ledger. In its own folder for this repository: `local.json` (your choices) and `audit.jsonl` |
 | Stores | Counts, dates, the agent's description of each change, and your decisions with their reasons in the agent's words. Never the text of a session |
 | Shows the agent | Counts, commit subjects and file names. Session text only for the options you switch on |
