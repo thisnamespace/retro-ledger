@@ -58,6 +58,19 @@ const claudeCode = {
   locate(ctx) {
     return this.probes(ctx).filter((d) => fs.existsSync(d));
   },
+  // Why nothing was found. Counting the other project folders separates a
+  // session that started in another directory and a machine with no history.
+  // Their names are never shown, and nothing inside them is opened.
+  whyMissing(ctx) {
+    const own = this.probes(ctx)[0];
+    const root = path.dirname(own);
+    if (fs.existsSync(own)) return { note: `${own} holds no session files.` };
+    if (!fs.existsSync(root)) return { note: `There is no ${root} folder, so Claude Code has kept no session history on this machine.` };
+    const others = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).length;
+    if (!others) return { listed: root, note: `${root} holds no project folders, so Claude Code has kept no session history on this machine.` };
+    const folders = others === 1 ? '1 other project folder' : `${others} other project folders`;
+    return { listed: root, note: `${root} holds ${folders} but none for this repository. Claude Code names each folder after the directory a session started in, so sessions started in a different directory are not read.` };
+  },
   files: (dir) => list(dir, (n) => n.endsWith('.jsonl')),
   read(file) {
     const session = blank(this.id, file);
@@ -250,7 +263,7 @@ export function detect(ctx, prefs = {}) {
     if (!on) return { ...base, status: 'off', ...none }; // switched off: not even looked for
     const locations = source.locate(ctx);
     const files = locations.flatMap((dir) => source.files(dir));
-    if (!files.length) return { ...base, status: 'not-found', ...none, locations };
+    if (!files.length) return { ...base, status: 'not-found', ...none, locations, ...(source.whyMissing ? source.whyMissing(ctx) : {}) };
     // A file that gives neither a start time nor a message is not a session.
     const sessions = files.map((file) => { try { return source.read(file); } catch { return null; } })
       .filter((x) => x && (x.human.length || x.start));
