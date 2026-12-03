@@ -2,6 +2,13 @@
 
 Installs follow `main`, so a tag marks a point worth naming, not a separate build. Dates are UTC.
 
+## Unreleased
+
+### Changed
+
+- When `setup` finds no Claude Code history for the repository, it says why in a `note`: there is no `~/.claude/projects/` folder, it is empty, or it holds other project folders but none for this repository, as happens when a cloud session starts in a different directory. It counts those folders and never shows their names or opens them. The README and `disclosure` list the new read. ([#7](https://github.com/thisnamespace/retro-ledger/issues/7), [#18](https://github.com/thisnamespace/retro-ledger/issues/18))
+- The README says what a Claude cloud session can read of session history. ([#7](https://github.com/thisnamespace/retro-ledger/issues/7))
+
 ## 0.2.0, 30 November 2026
 
 The first tagged release. If you installed the skill from `main` before 30 November, read the first section.
