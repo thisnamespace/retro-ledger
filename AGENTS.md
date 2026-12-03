@@ -15,6 +15,12 @@ Without the skill, follow its main rules:
 
 Run `npm test` before each commit. It needs Node 18 or later and no install.
 
+## Commits
+
+Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), as `type(scope): Subject`, so the changelog can be built from the history. The types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` and `revert`, and the scope is optional. The subject starts with a capital letter, says what the commit does ("Add", not "Added") and has no full stop. Pull request titles use the same format.
+
+Use `feat` or `fix` for anything a person or agent running the skill would notice, such as `fix(ledger): Refuse a pattern with a nested repeat`. A breaking change has `!` before the colon and a `BREAKING CHANGE:` footer that says what breaks. The backwards compatibility rule below still decides whether it may be made.
+
 ## Security and privacy
 
 `test/privacy.test.mjs`, `test/hardening.test.mjs` and `test/deja.test.mjs` hold the promises in the README's Privacy section. Never weaken or delete one of them. The scripts make no network connection, run nothing but `git log` and the opt-in `deja`, and have no dependencies. Keep it that way.
