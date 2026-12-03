@@ -113,6 +113,27 @@ function typeOf(value) {
   return Number.isInteger(value) ? 'integer' : typeof value;
 }
 
+const typeMatches = (expected, type) => !expected || expected === type || (expected === 'number' && type === 'integer');
+
+// The checks on the value itself: const, enum, pattern and minimum.
+function valueErrors(value, schema, where) {
+  const errors = [];
+  if ('const' in schema && value !== schema.const) errors.push(`${where}: expected ${schema.const}`);
+  if (schema.enum && !schema.enum.includes(value)) errors.push(`${where}: ${JSON.stringify(value)} is not one of ${schema.enum.join(', ')}`);
+  if (schema.pattern && !new RegExp(schema.pattern).test(value)) errors.push(`${where}: does not match ${schema.pattern}`);
+  if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${where}: below ${schema.minimum}`);
+  return errors;
+}
+
+// The checks on what the value contains: required keys, properties and array items.
+function childErrors(value, schema, root, where) {
+  const errors = [];
+  for (const key of schema.required ?? []) if (!(key in value)) errors.push(`${where}: missing ${key}`);
+  for (const [key, sub] of Object.entries(schema.properties ?? {})) if (value && key in value) errors.push(...validate(value[key], sub, root, `${where}.${key}`));
+  if (schema.items && Array.isArray(value)) value.forEach((item, i) => errors.push(...validate(item, schema.items, root, `${where}[${i}]`)));
+  return errors;
+}
+
 // Enough of JSON Schema to check the files this project publishes: the
 // keywords its schema files use. Returns a list of problems, empty when valid.
 export function validate(value, schema, root = schema, where = '$') {
@@ -121,15 +142,7 @@ export function validate(value, schema, root = schema, where = '$') {
     const attempts = schema.anyOf.map((s) => validate(value, s, root, where));
     return attempts.some((errors) => !errors.length) ? [] : [`${where}: matches none of the allowed shapes`];
   }
-  const errors = [];
   const type = typeOf(value);
-  if (schema.type && schema.type !== type && !(schema.type === 'number' && type === 'integer')) return [`${where}: expected ${schema.type}, got ${type}`];
-  if ('const' in schema && value !== schema.const) errors.push(`${where}: expected ${schema.const}`);
-  if (schema.enum && !schema.enum.includes(value)) errors.push(`${where}: ${JSON.stringify(value)} is not one of ${schema.enum.join(', ')}`);
-  if (schema.pattern && !new RegExp(schema.pattern).test(value)) errors.push(`${where}: does not match ${schema.pattern}`);
-  if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${where}: below ${schema.minimum}`);
-  for (const key of schema.required ?? []) if (!(key in value)) errors.push(`${where}: missing ${key}`);
-  for (const [key, sub] of Object.entries(schema.properties ?? {})) if (value && key in value) errors.push(...validate(value[key], sub, root, `${where}.${key}`));
-  if (schema.items && Array.isArray(value)) value.forEach((item, i) => errors.push(...validate(item, schema.items, root, `${where}[${i}]`)));
-  return errors;
+  if (!typeMatches(schema.type, type)) return [`${where}: expected ${schema.type}, got ${type}`];
+  return [...valueErrors(value, schema, where), ...childErrors(value, schema, root, where)];
 }

@@ -205,7 +205,7 @@ node skills/retro-ledger/scripts/ledger.mjs disclosure   # every place it looks,
 npm test                                                 # includes the privacy tests
 ```
 
-The scripts are two files and about 1,100 lines, with no dependencies. They work with the network switched off.
+The scripts are two files and about 1,250 lines, with no dependencies. They work with the network switched off.
 
 ## How it gets better over time
 
