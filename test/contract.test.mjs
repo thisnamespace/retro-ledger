@@ -116,3 +116,36 @@ test('add refuses an anchor that is not in the file, a multi-line anchor, and a 
   // A ledger edited by hand to point outside the repository is not followed.
   assert.deepEqual(locate(repo, { file: '../../etc/hosts', anchor: 'localhost' }), { file: '../../etc/hosts', line: null });
 });
+
+test('status --within adds dueSoon, counting entries already due', () => {
+  const { repo } = fullLedger(); // five entries, all with reviewAfter 2026-11-15
+  const run = (...args) => JSON.parse(execFileSync('node', [SCRIPT, 'status', '--repo', repo, '--today', '2026-11-29', ...args], { encoding: 'utf8', env: { ...process.env, RETRO_LEDGER_HOME: claudeHome(repo) } }));
+  assert.equal(run('--within', '7').summary.dueSoon, 5); // already due counts
+  assert.equal(run('--within', '1').summary.dueSoon, 5);
+  assert.equal(run('--within', '365').summary.dueSoon, 5);
+  const early = (days) => JSON.parse(execFileSync('node', [SCRIPT, 'status', '--repo', repo, '--today', '2026-11-10', '--within', days], { encoding: 'utf8', env: { ...process.env, RETRO_LEDGER_HOME: claudeHome(repo) } })).summary;
+  assert.equal(early('4').dueSoon, 0); // 10 Nov + 4 = 14 Nov, before the 15th
+  assert.equal(early('5').dueSoon, 5); // the boundary day is included
+  assert.equal('dueSoon' in run().summary, false);
+  assert.deepEqual(Object.keys(run().summary), ['total', 'active', 'due', 'kept', 'removed', 'declined', 'byVerdict']);
+});
+
+test('status --within refuses a value outside 1 to 365', () => {
+  const { repo } = fullLedger();
+  for (const bad of ['0', '366', '1.5', 'soon']) {
+    assert.throws(
+      () => execFileSync('node', [SCRIPT, 'status', '--repo', repo, '--today', '2026-11-29', '--within', bad], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, RETRO_LEDGER_HOME: claudeHome(repo) } }),
+      (error) => String(error.stderr).includes('--within must be a whole number from 1 to 365'),
+      bad,
+    );
+  }
+});
+
+test('status --within writes no file and adds nothing to the audit log', () => {
+  const { repo } = fullLedger();
+  const dir = path.join(repo, '.retro');
+  const stamp = () => fs.readdirSync(dir).sort().map((f) => `${f}:${fs.statSync(path.join(dir, f)).mtimeMs}:${fs.readFileSync(path.join(dir, f), 'utf8')}`).join('|');
+  const before = stamp();
+  execFileSync('node', [SCRIPT, 'status', '--repo', repo, '--today', '2026-11-29', '--within', '7'], { env: { ...process.env, RETRO_LEDGER_HOME: claudeHome(repo) } });
+  assert.equal(stamp(), before);
+});
