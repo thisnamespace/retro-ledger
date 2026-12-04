@@ -253,6 +253,8 @@ Other tools can read `.retro/ledger.json`. [Retro Ledger for VS Code](https://gi
 node skills/retro-ledger/scripts/ledger.mjs status
 ```
 
+Add `--within 7` and the `summary` gains `dueSoon`, the number of active entries whose review date is within the next 7 days or already past.
+
 For each entry it gives the stored fields plus:
 
 | Field | Meaning |

@@ -795,7 +795,7 @@ export function check(ctx, today, { id, all } = {}) {
 
 // The whole ledger as it stands today, for a viewer such as an editor panel.
 // Unlike `check`, this writes nothing: it can be called as often as you like.
-export function status(ctx, today) {
+export function status(ctx, today, { within } = {}) {
   ctx = once(ctx);
   const ledger = loadLedger(ctx.repo);
   const entries = ledger.entries.map((entry) => {
@@ -826,10 +826,16 @@ export function status(ctx, today) {
   const count = (test) => entries.filter(test).length;
   const byVerdict = {};
   for (const e of entries) if (e.current) byVerdict[e.current.verdict] = (byVerdict[e.current.verdict] ?? 0) + 1;
+  const summary = { total: entries.length, active: count((e) => e.status === 'active'), due: count((e) => e.due), kept: count((e) => e.status === 'kept'), removed: count((e) => e.status === 'removed'), declined: (ledger.declined ?? []).length, byVerdict };
+  // Only with --within: active entries due on or before today plus that many days, including those already due.
+  if (within !== undefined) {
+    const horizon = day(new Date(today.getTime() + within * DAY));
+    summary.dueSoon = ledger.entries.filter((e) => e.status === 'active' && e.reviewAfter <= horizon).length;
+  }
   return {
     version: ledger.version,
     asOf: day(today),
-    summary: { total: entries.length, active: count((e) => e.status === 'active'), due: count((e) => e.due), kept: count((e) => e.status === 'kept'), removed: count((e) => e.status === 'removed'), declined: (ledger.declined ?? []).length, byVerdict },
+    summary,
     entries,
     declined: ledger.declined ?? [],
   };
@@ -976,7 +982,7 @@ function main() {
   else if (command === 'evidence') out = evidence(ctx, new Date(today - whole(opts.days ?? 14, 'days', 1, 3650) * DAY), today);
   else if (command === 'add') out = add(ctx, today, opts);
   else if (command === 'check') out = check(ctx, today, { id: opts.id, all: opts.all });
-  else if (command === 'status') out = status(ctx, today);
+  else if (command === 'status') out = status(ctx, today, opts.within === undefined ? {} : { within: whole(opts.within, 'within', 1, 365) });
   else if (command === 'resolve') out = resolve(ctx, opts.id, opts.status, { today, reason: opts.reason });
   else if (command === 'decline') out = decline(ctx, today, opts);
   else if (command === 'lessons') out = lessons(ctx);
