@@ -3,6 +3,11 @@ updates:
   # There are no npm dependencies to watch: the skill and its tests use
   # only what ships with Node.
   - package-ecosystem: github-actions
+    # Conventional Commits, as the Commits rule in AGENTS.md and FACTORY.md asks:
+    # 'ci(deps): Bump ...'.
+    commit-message:
+      prefix: ci
+      include: scope
     directory: /
     assignees: [thisnamespace]
     schedule:
