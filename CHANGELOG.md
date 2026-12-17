@@ -12,6 +12,7 @@ Installs follow `main`, so a tag marks a point worth naming, not a separate buil
 
 - When `setup` finds no Claude Code history for the repository, it says why in a `note`: there is no `~/.claude/projects/` folder, it is empty, or it holds other project folders but none for this repository, as happens when a cloud session starts in a different directory. It counts those folders and never shows their names or opens them. The README and `disclosure` list the new read. ([#7](https://github.com/thisnamespace/retro-ledger/issues/7), [#18](https://github.com/thisnamespace/retro-ledger/issues/18))
 - The README says what a Claude cloud session can read of session history. ([#7](https://github.com/thisnamespace/retro-ledger/issues/7))
+- The README gives the Bun and pnpm install commands, says where the installer puts the skill and how it names agents, lists GitHub Copilot CLI's session folder, and explains the two findings the Snyk scan reports. ([#38](https://github.com/thisnamespace/retro-ledger/issues/38))
 
 ## 0.2.0, 30 November 2026
 

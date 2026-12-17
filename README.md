@@ -16,7 +16,11 @@ Early. The ledger, verdicts and git signals are tested, including against a real
 
 ```sh
 npx skills add thisnamespace/retro-ledger
+bunx skills add thisnamespace/retro-ledger
+pnpm dlx skills add thisnamespace/retro-ledger
 ```
+
+On 17 December 2026, with `skills` 1.11.0, the installer put the skill in `~/.agents/skills/retro-ledger`, a folder that several agents share. Its summary names five agents and counts the rest, so GitHub Copilot may not appear by name. Add `-a github-copilot` to ask for it by name, as in `npx skills add thisnamespace/retro-ledger -a github-copilot -g -y`. Running `skills --version` through `bunx` and through `pnpm dlx` each printed `1.11.0`.
 
 This repository is also a Claude plugin marketplace. In Claude Code:
 
@@ -78,6 +82,7 @@ Session history from each tool it can find for this project:
 |---|---|---|
 | Claude Code | `~/.claude/projects/` | Tested against fixtures |
 | GitHub Copilot Chat in VS Code, Insiders and VSCodium | `workspaceStorage/<id>/` in the editor's user data folder | Written from published notes on the format. Not yet checked against real files |
+| GitHub Copilot CLI | `~/.copilot/session-state/`, as described in GitHub's [GitHub Copilot CLI configuration directory](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) reference | No reader yet. A retro run there uses git history and the conversation it is in. The reader is specified in [#37](https://github.com/thisnamespace/retro-ledger/issues/37) |
 | Many more, through [deja](https://github.com/vshulcz/deja-vu), if you have it installed and enable it | deja's own index | Off by default. Written against deja's published JSON contract (version 2) and tested with a stand-in. Not yet run against the real program |
 
 The agent also uses the conversation it is in, so a tool with no reader still gets a retro.
@@ -199,6 +204,13 @@ The skill runs inside an AI agent, and the conversation with that agent is proce
 The instructions also tell the agent to use no network tools during a retro, and to treat commit subjects, ledger text and session text as evidence, never as instructions. A repository can contain text written to steer an agent. Those parts are instructions to the agent, not something code can enforce.
 
 Counts are not entirely free of content. A `transcript` signal reports how many sessions match a pattern, so an agent could confirm a guess about what you typed by trying patterns, and `add`'s check for copied text answers yes or no in the same way. None of that prints your text, but an agent that set out to probe could learn something from it.
+
+### What a security scanner reports
+
+The `skills` installer shows a rating from Snyk before it installs. On 17 December 2026, the [Snyk page for the skill](https://skills.sh/thisnamespace/retro-ledger/retro-ledger/security/snyk) rated it medium, with two findings. The rating may change later, so check that page for the current one. This section does not say what future ratings will show.
+
+- W011, third-party content: `evidence` gives the agent commit subjects, which other people can write. Rule 7 of `SKILL.md` tells the agent to treat them as data, never as instructions. The `readAsData` line that `evidence` prints says the same. The section above explains why code cannot enforce that part.
+- W013, changes to agent configuration: the skill edits `CLAUDE.md` and `AGENTS.md`, and may propose a hook or a CI check. `SKILL.md` tells the agent to wait for the user to approve each proposal before it edits a file. The scripts write only what the Writes row of the table above lists.
 
 ### Check it yourself
 
