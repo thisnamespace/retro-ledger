@@ -14,6 +14,10 @@ Installs follow `main`, so a tag marks a point worth naming, not a separate buil
 - The README says what a Claude cloud session can read of session history. ([#7](https://github.com/thisnamespace/retro-ledger/issues/7))
 - The README gives the Bun and pnpm install commands, says where the installer puts the skill and how it names agents, lists GitHub Copilot CLI's session folder, and explains the two findings the Snyk scan reports. ([#38](https://github.com/thisnamespace/retro-ledger/issues/38))
 
+### Fixed
+
+- With deja switched on, retro-ledger runs the program that `setup` lists under `locations`. Before, it ran the name `deja` and let the operating system look it up again, and on Windows that search checks the current folder first, so a `deja.exe` or `deja.com` committed to a repository's root could run in place of the one on your `PATH`. A `deja.cmd` is still never run: `setup` reports deja as `unreadable`. ([#31](https://github.com/thisnamespace/retro-ledger/issues/31))
+
 ## 0.2.0, 30 November 2026
 
 The first tagged release. If you installed the skill from `main` before 30 November, read the first section.

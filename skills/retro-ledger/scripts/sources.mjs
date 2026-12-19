@@ -218,8 +218,11 @@ const deja = {
     }
     return null;
   },
-  readAll(ctx) {
-    const [command, ...prefix] = ctx.deja;
+  // Runs the path installed() found, so the operating system never looks the name up again.
+  readAll(ctx, command = deja.installed(ctx)) {
+    if (!command) throw new Error('deja was not found on the PATH');
+    if (/\.(cmd|bat)$/i.test(command)) throw new Error(`${path.basename(command)} is a batch file, which retro-ledger does not run`);
+    const [, ...prefix] = ctx.deja;
     const run = (args, timeout) => JSON.parse(execFileSync(command, [...prefix, ...args], {
       encoding: 'utf8', timeout, maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...ctx.env, DEJA_OFFLINE: '1', DEJA_NO_UPDATE_NOTICE: '1', DEJA_TUI: '0' },
@@ -262,7 +265,7 @@ export function detect(ctx, prefs = {}) {
       if (!program) return { ...base, status: 'not-found', ...none };
       if (!on) return { ...base, status: 'available', ...none, locations: [program] }; // found, never run
       try {
-        const sessions = source.readAll(ctx);
+        const sessions = source.readAll(ctx, program);
         return { ...base, status: 'ready', locations: [program], files: sessions.length, messages: sessions.reduce((n, s) => n + s.human.length, 0), sessions };
       } catch (error) {
         return { ...base, status: 'unreadable', ...none, locations: [program], problem: String(error.message).split('\n')[0].slice(0, 200) };
