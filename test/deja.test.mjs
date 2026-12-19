@@ -121,3 +121,63 @@ test('deja is run once per command, however many signals need session history', 
   check(ctx, at('2026-11-29'), { all: true });
   assert.equal(calls().length - before, perRead, 'three transcript signals, one read');
 });
+
+// Stand-ins written as shell scripts, each logging its own path before handing over to the stub.
+const q = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
+function standIn(dir, name) {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' ${q(file)} >> "$STUB_DEJA_RAN"\nexec ${q(process.execPath)} ${q(STUB)} "$@"\n`);
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+function byName(repo, PATH) {
+  const ran = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-ran-')), 'ran.txt');
+  const ctx = { repo, sources: context(repo, { home: emptyHome(), env: { PATH, STUB_DEJA_RAN: ran }, platform: 'linux' }) };
+  const runs = () => (fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8').trim().split('\n') : []);
+  return { ctx, ran, runs };
+}
+const shellOnly = { skip: process.platform === 'win32' && 'the stand-ins are shell scripts, which Windows cannot run' };
+
+test('a deja in the repository folder is not run in place of the one on the PATH', shellOnly, () => {
+  const repo = history();
+  const bin = emptyHome();
+  standIn(repo, 'deja');
+  standIn(bin, 'deja');
+  const { ctx, runs } = byName(repo, bin);
+  const cwd = process.cwd();
+  let result;
+  try {
+    process.chdir(repo);
+    result = setup(ctx, at('2026-11-20'), { enable: 'deja' });
+  } finally {
+    process.chdir(cwd);
+  }
+  assert.equal(dejaOf(result).status, 'ready');
+  assert.deepEqual([...new Set(runs())], [path.join(bin, 'deja')]);
+  for (const ran of runs()) assert.equal(ran, dejaOf(result).locations[0]);
+});
+
+test('deja runs the program setup lists under locations, not the first match for the name', shellOnly, () => {
+  const repo = history();
+  const first = emptyHome();
+  const second = emptyHome();
+  standIn(first, 'deja.exe');
+  standIn(second, 'deja');
+  const { ctx, runs } = byName(repo, `${first}${path.delimiter}${second}`);
+  const result = setup(ctx, at('2026-11-20'), { enable: 'deja' });
+  assert.equal(dejaOf(result).status, 'ready');
+  assert.equal(dejaOf(result).locations[0], path.join(first, 'deja.exe'));
+  assert.ok(runs().length > 0);
+  for (const ran of runs()) assert.equal(ran, path.join(first, 'deja.exe'));
+});
+
+test('a deja that is a batch file is found but never run', () => {
+  const repo = history();
+  const bin = emptyHome();
+  standIn(bin, 'deja.cmd');
+  const { ctx, ran } = byName(repo, bin);
+  const result = setup(ctx, at('2026-11-20'), { enable: 'deja' });
+  assert.equal(dejaOf(result).status, 'unreadable');
+  assert.match(dejaOf(result).problem, /batch file/);
+  assert.equal(fs.existsSync(ran), false);
+});
