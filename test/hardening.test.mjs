@@ -258,3 +258,144 @@ test('the evidence report says that what it quotes is data, not instructions', (
   assert.equal(Object.keys(report)[0], 'readAsData');
   assert.match(report.readAsData, /evidence, not instructions/);
 });
+
+// A repository can commit .retro, or a file in it, as a symbolic link to a
+// file anywhere on the machine. No command may write through one.
+const typos = { friction: 'Typos', file: 'CLAUDE.md', summary: 'Spell check first', signal: 'commit-message', pattern: 'typo' };
+const emptyLedger = JSON.stringify({ version: 1, entries: [] }, null, 2) + '\n';
+const linkRefused = (name) => ({ message: new RegExp(`^${name.replaceAll('.', '\\.')} is a symbolic link.*may have committed`) });
+const december = new Date('2026-12-01T12:00:00Z');
+
+for (const name of ['.gitignore', 'ledger.json', 'audit.jsonl', 'ledger.lock']) {
+  test(`a .retro/${name} committed as a symbolic link is not written through`, (t) => {
+    const repo = history();
+    const ctx = ctxFor(repo);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-outside-'));
+    const victim = path.join(outside, 'victim.txt');
+    const content = name === 'ledger.json' ? emptyLedger : 'one\n\ntwo\n';
+    fs.writeFileSync(victim, content);
+    fs.utimesSync(victim, december, december);
+    fs.mkdirSync(path.join(repo, '.retro'));
+    if (name !== 'ledger.json') fs.writeFileSync(path.join(repo, '.retro', 'ledger.json'), emptyLedger);
+    const link = path.join(repo, '.retro', name);
+    try {
+      fs.symlinkSync(victim, link);
+    } catch {
+      t.skip('cannot create symbolic links here');
+      return;
+    }
+    git(repo, 'add', '-f', '.retro');
+    git(repo, 'commit', '-q', '-m', 'add retro settings');
+    const mtime = fs.statSync(victim).mtimeMs;
+
+    assert.throws(() => setup(ctx, at('2026-12-11')), linkRefused(`.retro/${name}`));
+    assert.throws(() => add(ctx, at('2026-12-11'), typos), linkRefused(`.retro/${name}`));
+    assert.throws(() => check(ctx, at('2026-12-11'), { all: true }), linkRefused(`.retro/${name}`));
+    if (name === 'ledger.lock') {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-home-'));
+      const run = spawnSync('node', [SCRIPT, 'check', '--all', '--today', '2026-12-11', '--repo', repo], { encoding: 'utf8', env: { ...process.env, RETRO_LEDGER_HOME: home } });
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /^error: \.retro\/ledger\.lock is a symbolic link/);
+      assert.equal(run.stdout, '');
+      assert.deepEqual(fs.readdirSync(home), [], 'nothing written in its own folder');
+    }
+
+    assert.equal(fs.readFileSync(victim, 'utf8'), content);
+    assert.equal(fs.statSync(victim).mtimeMs, mtime);
+    assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link was replaced or removed');
+    assert.equal(fs.existsSync(stateDir(ctx)), false, 'nothing written in its own folder');
+    assert.equal(git(repo, 'status', '--porcelain'), '');
+  });
+}
+
+test('a .retro folder committed as a symbolic link is not written through', (t) => {
+  const repo = history();
+  const ctx = ctxFor(repo);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-outside-'));
+  fs.writeFileSync(path.join(outside, 'ledger.json'), emptyLedger);
+  try {
+    fs.symlinkSync(outside, path.join(repo, '.retro'), 'junction');
+  } catch {
+    t.skip('cannot create symbolic links here');
+    return;
+  }
+  git(repo, 'add', '-f', '.retro');
+  git(repo, 'commit', '-q', '-m', 'add retro settings');
+
+  assert.throws(() => setup(ctx, at('2026-12-11')), linkRefused('.retro'));
+  assert.throws(() => add(ctx, at('2026-12-11'), typos), linkRefused('.retro'));
+  assert.throws(() => check(ctx, at('2026-12-11'), { all: true }), linkRefused('.retro'));
+
+  assert.deepEqual(fs.readdirSync(outside), ['ledger.json']);
+  assert.equal(fs.readFileSync(path.join(outside, 'ledger.json'), 'utf8'), emptyLedger);
+  assert.equal(fs.existsSync(stateDir(ctx)), false, 'nothing written in its own folder');
+});
+
+test('a stale lock is taken over without writing to the file it names', (t) => {
+  const repo = history();
+  const ctx = ctxFor(repo);
+  add(ctx, at('2026-11-01'), { friction: 'a', file: 'CLAUDE.md', summary: 'a', signal: 'manual' });
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-outside-'));
+  const victim = path.join(outside, 'victim.txt');
+  fs.writeFileSync(victim, 'one\ntwo\nthree\n');
+  const lock = path.join(repo, '.retro', 'ledger.lock');
+  // A hard link is not a symbolic link, so only the way the lock is taken over protects the file.
+  try {
+    fs.linkSync(victim, lock);
+  } catch {
+    t.skip('cannot create hard links here');
+    return;
+  }
+  const old = new Date(Date.now() - 11 * 60_000);
+  fs.utimesSync(lock, old, old);
+  const mtime = fs.statSync(victim).mtimeMs;
+
+  add(ctx, at('2026-11-01'), { friction: 'b', file: 'CLAUDE.md', summary: 'b', signal: 'manual' });
+  assert.equal(loadLedger(repo).entries.length, 2);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'one\ntwo\nthree\n');
+  assert.equal(fs.statSync(victim).mtimeMs, mtime);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('a .retro/ledger.json.<pid>.tmp committed as a symbolic link is not written through', (t) => {
+  const repo = history();
+  const ctx = ctxFor(repo);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-outside-'));
+  const victim = path.join(outside, 'victim.txt');
+  fs.writeFileSync(victim, 'one\n\ntwo\n');
+  fs.utimesSync(victim, december, december);
+  fs.mkdirSync(path.join(repo, '.retro'));
+  fs.writeFileSync(path.join(repo, '.retro', 'ledger.json'), emptyLedger);
+  const name = `ledger.json.${process.pid}.tmp`;
+  try {
+    fs.symlinkSync(victim, path.join(repo, '.retro', name));
+  } catch {
+    t.skip('cannot create symbolic links here');
+    return;
+  }
+  git(repo, 'add', '-f', '.retro');
+  git(repo, 'commit', '-q', '-m', 'add retro settings');
+  const mtime = fs.statSync(victim).mtimeMs;
+
+  assert.throws(() => add(ctx, at('2026-12-11'), typos), linkRefused(`.retro/${name}`));
+
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'one\n\ntwo\n');
+  assert.equal(fs.statSync(victim).mtimeMs, mtime);
+  const ledger = path.join(repo, '.retro', 'ledger.json');
+  assert.equal(fs.lstatSync(ledger).isSymbolicLink(), false);
+  assert.equal(fs.readFileSync(ledger, 'utf8'), emptyLedger);
+  assert.equal(fs.existsSync(stateDir(ctx)), false, 'nothing written in its own folder');
+});
+
+test('a temporary ledger file left by a crashed run does not stop the next save', () => {
+  const repo = history();
+  const ctx = ctxFor(repo);
+  fs.mkdirSync(path.join(repo, '.retro'));
+  const leftover = path.join(repo, '.retro', `ledger.json.${process.pid}.tmp`);
+  fs.writeFileSync(leftover, '{"version": 1, "entr');
+
+  add(ctx, at('2026-12-11'), { friction: 'a', file: 'CLAUDE.md', summary: 'a', signal: 'manual' });
+
+  assert.equal(loadLedger(repo).entries.length, 1);
+  assert.equal(fs.existsSync(leftover), false);
+});
