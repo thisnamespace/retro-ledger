@@ -7,6 +7,7 @@ Installs follow `main`, so a tag marks a point worth naming, not a separate buil
 ### Added
 
 - `status --within DAYS` adds `summary.dueSoon` to the output. DAYS is a whole number from 1 to 365. `dueSoon` counts the active entries whose review date is on or before today plus DAYS, including those already due. Without the flag, the output of `status` is unchanged. ([#27](https://github.com/thisnamespace/retro-ledger/issues/27))
+- A new source, `copilot-cli`, reads GitHub Copilot CLI sessions. This is a new location read: `events.jsonl` in each folder of `~/.copilot/session-state/`, or of `session-state/` in `COPILOT_HOME` when that is set to an absolute path. To find this repository's sessions it reads the first line of each, and stops at the end of that line in another project's session. It is on by default, and `setup --disable copilot-cli` switches it off. The reader was checked against one real session file from Copilot CLI 1.0.126, in which no tool call failed. ([#37](https://github.com/thisnamespace/retro-ledger/issues/37))
 
 ### Changed
 

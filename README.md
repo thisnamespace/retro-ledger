@@ -82,7 +82,7 @@ Session history from each tool it can find for this project:
 |---|---|---|
 | Claude Code | `~/.claude/projects/` | Tested against fixtures |
 | GitHub Copilot Chat in VS Code, Insiders and VSCodium | `workspaceStorage/<id>/` in the editor's user data folder | Written from published notes on the format. Not yet checked against real files |
-| GitHub Copilot CLI | `~/.copilot/session-state/`, as described in GitHub's [GitHub Copilot CLI configuration directory](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) reference | No reader yet. A retro run there uses git history and the conversation it is in. The reader is specified in [#37](https://github.com/thisnamespace/retro-ledger/issues/37) |
+| GitHub Copilot CLI | `~/.copilot/session-state/`, or `session-state/` in `COPILOT_HOME` when that is set to an absolute path, as described in GitHub's [GitHub Copilot CLI configuration directory](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) reference | Checked against one real session file from Copilot CLI 1.0.126. Failed tool calls have not been seen in a real file, so the count of them is unchecked. |
 | Many more, through [deja](https://github.com/vshulcz/deja-vu), if you have it installed and enable it | deja's own index | Off by default. Written against deja's published JSON contract (version 2) and tested with a stand-in. Not yet run against the real program |
 
 The agent also uses the conversation it is in, so a tool with no reader still gets a retro.
@@ -113,7 +113,7 @@ A session that both deja and a built-in reader report is counted once.
 
 ### Adding a tool
 
-A source is one object in `scripts/sources.mjs` with three functions: `locate` the project's history, list its `files`, and `read` one file into `{ start, human, errors, interruptions, toolErrors }`. The two built-in ones are about 40 lines each.
+A source is one object in `scripts/sources.mjs` with three functions: `locate` the project's history, list its `files`, and `read` one file into `{ start, human, errors, interruptions, toolErrors }`.
 
 ## Privacy
 
@@ -123,7 +123,7 @@ What the scripts do, in full:
 |---|---|
 | Network | None. No network module is imported and nothing is fetched |
 | Programs run | `git log`, which only reads. And `deja`, only if you installed it and enabled that source |
-| Reads | The repository's git history, `.retro/`, its own folder for this repository (below), the files the ledger names (to find each rule's line, refusing any reached through a link that leads out of the repository), the playbook that ships with the skill, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only. When it finds no Claude Code history for this repository, the names of the folders in `~/.claude/projects/`, to count them. None is shown or opened |
+| Reads | The repository's git history, `.retro/`, its own folder for this repository (below), the files the ledger names (to find each rule's line, refusing any reached through a link that leads out of the repository), the playbook that ships with the skill, and this project's session folders. To find those it also reads the `workspace.json` index files in VS Code's storage, which hold folder paths only. To find this project's GitHub Copilot CLI sessions, it reads the first line of each `events.jsonl` in Copilot CLI's `session-state/` folder, which names the folder the session started in. It stops at the end of that line and reads nothing more of other projects' sessions; this project's sessions are read whole. When it finds no Claude Code history for this repository, the names of the folders in `~/.claude/projects/`, to count them. None is shown or opened |
 | Writes | In `.retro/`: `ledger.json` (saved to `ledger.json.<process id>.tmp` first, then renamed), a copy of `audit.jsonl` for viewers, `.gitignore`, and `ledger.lock` while a command is changing the ledger. In its own folder for this repository: `local.json` (your choices) and `audit.jsonl`. A repository could commit `.retro`, or any of those names in it, as a symbolic link to anywhere on your machine. If one is a link, a command that would write there stops before writing anything and names the link |
 | Stores | Counts, dates, the agent's description of each change, and your decisions with their reasons in the agent's words. Never the text of a session |
 | Shows the agent | Counts, commit subjects and file names. Session text only for the options you switch on |
@@ -219,7 +219,7 @@ node skills/retro-ledger/scripts/ledger.mjs disclosure   # every place it looks,
 npm test                                                 # includes the privacy tests
 ```
 
-The scripts are two files and about 1,250 lines, with no dependencies. They work with the network switched off.
+The scripts are two files and about 1,400 lines, with no dependencies. They work with the network switched off.
 
 ## How it gets better over time
 
@@ -285,7 +285,7 @@ If you build a viewer, keep it read-only. Changes go through `add`, `check` and 
 ## Limits
 
 - A verdict is a before-and-after comparison. Other things changed between the two windows, so treat it as evidence, not proof.
-- Only two tools have built-in readers so far. Others need deja, or fall back to git and the current conversation.
+- Only three tools have built-in readers so far. Others need deja, or fall back to git and the current conversation.
 - deja names a project by the last two segments of its folder. Two projects on one machine with the same last two segments would be read as one.
 - Small repositories take a while to reach 10 commits after a change.
 - A correction is recognised by how a message starts ("no,", "stop", "don't", "that's wrong" and similar). Common openings that are not corrections, such as "no problem" and "don't forget", are left out, but the count is approximate.

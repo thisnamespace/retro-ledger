@@ -12,8 +12,8 @@
 //             ledger (to find each rule's line), the playbook shipped beside
 //             this script, its own folder for this repository in the user's
 //             config folder, and the session history folders that
-//             `disclosure` lists. To find those it also reads the
-//             workspace.json index files in VS Code's storage.
+//             `disclosure` lists. To find them it reads VS Code's workspace.json
+//             index files and the first line of each Copilot CLI session.
 //   writes    the ledger, a copy of the audit log for viewers, a .gitignore
 //             and a short-lived lock file, all inside .retro/ in this
 //             repository; and the user's choices and the audit log in

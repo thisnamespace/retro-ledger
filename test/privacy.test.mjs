@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evidence, add, check, status, decline, lessons, resolve, setup, disclosure, redact, loadLocal, stateDir, OPTIONS } from '../skills/retro-ledger/scripts/ledger.mjs';
 import { SCRIPT, at, history, ctxFor, claudeHome, copilotHome } from './helpers.mjs';
+import { emptyHome, write } from './helpers.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('../skills/retro-ledger/scripts/', import.meta.url));
 const sources = fs.readdirSync(SCRIPTS).map((name) => ({ name, code: fs.readFileSync(path.join(SCRIPTS, name), 'utf8') }));
@@ -208,9 +209,10 @@ test('disclosure names every folder that is read and every file that is written'
   assert.match(report.reads[4], /playbook\.json \(the playbook that ships with the skill\)/);
   assert.ok(report.reads.some((r) => r.startsWith(path.join(home, '.claude', 'projects')) && r.includes('Claude Code')));
   assert.ok(report.reads.some((r) => r.includes(path.join('workspaceStorage', 'aaa111')) && r.includes('Copilot')));
-  assert.equal(report.looksFor.length, 6);
+  assert.equal(report.looksFor.length, 7);
   assert.ok(report.looksFor.slice(0, 5).every((p) => p.startsWith(home)), 'looks outside the home folder');
   assert.match(report.looksFor[5], /run only if you enable this source/);
+  assert.ok(report.looksFor[6].startsWith(path.join(home, '.copilot', 'session-state')), 'Copilot CLI is looked for outside the home folder');
   assert.deepEqual(report.writes, [
     path.join(stateDir(ctx), 'local.json'),
     path.join(stateDir(ctx), 'audit.jsonl'),
@@ -220,4 +222,97 @@ test('disclosure names every folder that is read and every file that is written'
   assert.deepEqual(report.sharing, { corrections: 'off', requests: 'off', errors: 'off' });
   assert.match(report.note, /goes to the model enabled in that tool and counts towards the user's token usage/);
   assert.deepEqual(setup(ctx, at('2026-11-29')).disclosure, report);
+});
+
+// GitHub Copilot CLI: one session for this repository and one for another
+// project, in a home that also holds Copilot CLI's other files.
+const COPILOT_CLI_TEXT = { requests: 'copilot cli first request', corrections: 'no, copilot cli correction', errors: 'copilot cli tool failure' };
+function copilotCliHome(repo) {
+  const home = emptyHome();
+  const sessions = path.join(home, '.copilot', 'session-state');
+  const start = (folder) => ({ type: 'session.start', data: { startTime: '2026-11-20T09:00:00.000Z', context: { cwd: folder, gitRoot: folder } }, timestamp: '2026-11-20T09:00:00.000Z' });
+  write(path.join(sessions, 'mine', 'events.jsonl'), [
+    start(repo),
+    { type: 'user.message', data: { content: COPILOT_CLI_TEXT.requests, transformedContent: `<reminder>wrapped</reminder> ${COPILOT_CLI_TEXT.requests}` } },
+    { type: 'user.message', data: { content: COPILOT_CLI_TEXT.corrections } },
+    { type: 'tool.execution_complete', data: { success: false, result: { content: COPILOT_CLI_TEXT.errors } } },
+  ]);
+  // A second line of about 10 KB, so a read in pieces of 4 KiB would go past the first line.
+  write(path.join(sessions, 'theirs', 'events.jsonl'), [start('/somewhere/else'), { type: 'user.message', data: { content: `words from another project ${'x'.repeat(10000)}` } }]);
+  write(path.join(home, '.copilot', 'config.json'), [{ setting: 'private' }]);
+  write(path.join(home, '.copilot', 'logs', 'x.log'), ['log words']);
+  return { home, sessions, theirs: path.join(sessions, 'theirs', 'events.jsonl') };
+}
+
+// Records every path passed to the fs calls that look at or open a file, and
+// for each readSync the file it reads and the byte position it reads up to.
+function recordPaths(t) {
+  const seen = [];
+  const opened = new Map();
+  for (const name of ['readFileSync', 'readdirSync', 'statSync', 'lstatSync', 'openSync', 'existsSync']) {
+    const original = fs[name];
+    t.mock.method(fs, name, function (target, ...rest) {
+      seen.push({ name, path: String(target) });
+      const result = original.call(this, target, ...rest);
+      if (name === 'openSync') opened.set(result, String(target));
+      return result;
+    });
+  }
+  const readSync = fs.readSync;
+  t.mock.method(fs, 'readSync', function (fd, ...rest) {
+    const [, , length, position] = rest;
+    const end = typeof position === 'number' && typeof length === 'number' ? position + length : Infinity;
+    seen.push({ name: 'readSync', path: String(opened.get(fd)), end });
+    return readSync.call(this, fd, ...rest);
+  });
+  return seen;
+}
+
+test('the Copilot CLI source touches nothing in ~/.copilot outside session-state/ and reads other sessions only up to the end of their first line', (t) => {
+  const repo = history();
+  const { home, sessions, theirs } = copilotCliHome(repo);
+  const ctx = ctxFor(repo, home);
+  const seen = recordPaths(t);
+  const printed = JSON.stringify([setup(ctx, at('2026-11-29'), { share: 'all' }), evidence(ctx, ...window), disclosure(ctx)]);
+  t.mock.restoreAll();
+
+  const copilot = path.join(home, '.copilot');
+  const touched = seen.filter((x) => x.path === copilot || x.path.startsWith(copilot + path.sep));
+  assert.ok(touched.length > 0, 'the check is not looking at the right thing');
+  for (const x of touched) assert.ok(x.path === sessions || x.path.startsWith(sessions + path.sep), `${x.name} on ${x.path}`);
+  assert.deepEqual([...new Set(seen.filter((x) => x.path === theirs).map((x) => x.name))].sort(), ['lstatSync', 'openSync', 'readSync']);
+  const lineEnd = fs.readFileSync(theirs).indexOf(10) + 1; // the first line, its newline included
+  const reads = seen.filter((x) => x.name === 'readSync' && x.path === theirs);
+  assert.ok(reads.length > 0, 'the other session was not read at all');
+  for (const x of reads) assert.ok(x.end <= lineEnd, `read up to byte ${x.end} of the other session, past the end of its first line at ${lineEnd}`);
+  assert.equal(printed.includes('words from another project'), false);
+  assert.ok(printed.includes(COPILOT_CLI_TEXT.requests), 'the matching session was not read');
+  assert.equal(printed.includes('wrapped'), false, 'transformedContent was read');
+});
+
+test('Copilot CLI session text is printed only for the options that are switched on', () => {
+  const phrases = Object.values(COPILOT_CLI_TEXT);
+  const repo = history();
+  const ctx = ctxFor(repo, copilotCliHome(repo).home);
+  const quiet = JSON.stringify([setup(ctx, at('2026-11-29')), evidence(ctx, ...window), disclosure(ctx)]);
+  for (const phrase of phrases) assert.equal(quiet.includes(phrase), false, `"${phrase}" was printed with every option off`);
+  for (const id of Object.keys(OPTIONS)) {
+    const own = history();
+    const one = ctxFor(own, copilotCliHome(own).home);
+    const printed = JSON.stringify([setup(one, at('2026-11-29'), { share: id }), evidence(one, ...window)]);
+    assert.ok(printed.includes(COPILOT_CLI_TEXT[id]), `${id} on, but "${COPILOT_CLI_TEXT[id]}" is missing`);
+    for (const other of Object.keys(OPTIONS).filter((x) => x !== id)) assert.equal(printed.includes(COPILOT_CLI_TEXT[other]), false, `${id} on, but "${COPILOT_CLI_TEXT[other]}" (${other}) was printed`);
+  }
+});
+
+test('a switched-off Copilot CLI source is not looked for', (t) => {
+  const repo = history();
+  const { home } = copilotCliHome(repo);
+  const ctx = ctxFor(repo, home);
+  const seen = recordPaths(t);
+  const result = setup(ctx, at('2026-11-29'), { disable: 'copilot-cli' });
+  t.mock.restoreAll();
+  const copilot = path.join(home, '.copilot');
+  assert.deepEqual(seen.filter((x) => x.path === copilot || x.path.startsWith(copilot + path.sep)), []);
+  assert.equal(result.sources.find((s) => s.id === 'copilot-cli').status, 'off');
 });

@@ -150,6 +150,7 @@ test('sessions from every source are combined for signals and evidence', () => {
     { id: 'claude-code', status: 'ready', enabled: true, sessionsFound: 4 },
     { id: 'copilot-vscode', status: 'ready', enabled: true, sessionsFound: 3 },
     { id: 'deja', status: 'not-found', enabled: false, sessionsFound: 0 },
+    { id: 'copilot-cli', status: 'not-found', enabled: true, sessionsFound: 0 },
   ]);
   assert.equal(report.sessions.inWindow, 6);
   assert.equal(report.sessions.toolErrors, 2);
@@ -180,7 +181,7 @@ test('with no session history at all, setup says so and git still works', () => 
   const ctx = ctxFor(history());
   const result = setup(ctx, at('2026-11-29'));
   assert.deepEqual(result.using, []);
-  assert.deepEqual(result.sources.map((x) => x.status), ['not-found', 'not-found', 'not-found']);
+  assert.deepEqual(result.sources.map((x) => x.status), ['not-found', 'not-found', 'not-found', 'not-found']);
   assert.equal(evidence(ctx, ...window).git.commits, 12);
   const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-plain-'));
   assert.equal(setup(ctxFor(plain), at('2026-11-29')).git.status, 'not-found');
