@@ -241,7 +241,82 @@ const deja = {
   },
 };
 
-export const SOURCES = [claudeCode, copilotVsCode, deja];
+// ---- GitHub Copilot CLI -----------------------------------------------------
+// One folder per session under <Copilot CLI home>/session-state/, each holding
+// events.jsonl: one typed event per line, the first a session.start that names
+// the folder the session began in. The home is ~/.copilot unless COPILOT_HOME
+// moves it, as GitHub's "GitHub Copilot CLI configuration directory" reference
+// says. An empty or relative COPILOT_HOME is ignored, so the working folder is
+// never searched. Checked against one real file from Copilot CLI 1.0.126.
+function copilotCliHome({ home, env }) {
+  const moved = env.COPILOT_HOME;
+  return typeof moved === 'string' && moved && path.isAbsolute(moved) ? moved : path.join(home, '.copilot');
+}
+
+// The first line of a regular file, read one byte at a time so that no byte
+// after its newline is read. A link, FIFO or socket gives null and is not
+// opened. Gives up after 64 KiB; the line in the real file is 867 bytes.
+function firstLine(file) {
+  if (!fs.lstatSync(file).isFile()) return null;
+  const fd = fs.openSync(file, 'r');
+  try {
+    const line = Buffer.alloc(64 * 1024);
+    let n = 0;
+    while (n < line.length && fs.readSync(fd, line, n, 1, n) === 1 && line[n] !== 10) n++; // 10 is "\n"
+    return line.subarray(0, n).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// One event: the start time, a message the person typed, an Esc press during a
+// turn, or a failed tool call. transformedContent wraps the typed text in text
+// the tool adds, so only content is read. Leaving the session logs a second
+// abort, with reason user_abort, which is not an interruption.
+function readCopilotCliEvent(session, event) {
+  const data = event.data ?? {};
+  if (event.type === 'session.start' && typeof data.startTime === 'string') session.start = new Date(data.startTime);
+  else if (event.type === 'user.message' && typed(data.content)) session.human.push(data.content.trim());
+  else if (event.type === 'abort' && data.reason === 'user_initiated') session.interruptions++;
+  else if (event.type === 'tool.execution_complete' && data.success === false) {
+    session.toolErrors++;
+    if (typeof data.result?.content === 'string' && data.result.content.trim()) session.errors.push(data.result.content.trim());
+  }
+}
+
+const copilotCli = {
+  id: 'copilot-cli',
+  label: 'GitHub Copilot CLI',
+  verified: 'fixtures',
+  probes: (ctx) => [`${path.join(copilotCliHome(ctx), 'session-state', '*', 'events.jsonl')} (the first line of each, to find this repository's sessions; other sessions are read no further than the end of that line)`],
+  // A session belongs here when the folder its first line names, the git root
+  // or else the working folder, is this repository. Only an absolute path counts,
+  // since an empty or relative one would resolve to the folder the command runs in.
+  locate(ctx) {
+    const root = path.join(copilotCliHome(ctx), 'session-state');
+    let entries;
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return []; } // missing, not a folder or not readable
+    return entries.filter((d) => d.isDirectory()).map((d) => path.join(root, d.name)).filter((dir) => {
+      let first;
+      try { first = parse(firstLine(path.join(dir, 'events.jsonl'))); } catch { return false; }
+      const named = first?.type === 'session.start' ? first.data?.context ?? {} : {};
+      const folder = [named.gitRoot, named.cwd].find((f) => typeof f === 'string' && path.isAbsolute(f));
+      return folder !== undefined && samePath(folder, ctx.repo, ctx.platform);
+    });
+  },
+  files: (dir) => [path.join(dir, 'events.jsonl')],
+  read(file) {
+    // Every file is named events.jsonl, so the session's id is its folder's name.
+    const session = { ...blank(this.id, file), id: path.basename(path.dirname(file)) };
+    for (const line of readLines(file)) {
+      const event = parse(line);
+      if (event) readCopilotCliEvent(session, event);
+    }
+    return session;
+  },
+};
+
+export const SOURCES = [claudeCode, copilotVsCode, deja, copilotCli];
 
 export function context(repo, overrides = {}) {
   return {
