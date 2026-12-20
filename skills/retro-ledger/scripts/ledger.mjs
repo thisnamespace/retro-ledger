@@ -269,10 +269,22 @@ export function loadLedger(repo) {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { version: 1, entries: [] };
 }
 // Written to a temporary file and renamed, so a reader never sees half a file.
+// The temporary file is created with wx, which fails if the name exists, so it
+// is never written through a link. A link there is refused. A plain file there
+// was left by a run that crashed, and is removed before trying once more.
+const temporaryPath = (repo) => `${ledgerPath(repo)}.${process.pid}.tmp`;
 function saveLedger(repo, ledger) {
   fs.mkdirSync(path.dirname(ledgerPath(repo)), { recursive: true });
-  const temporary = `${ledgerPath(repo)}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(ledger, null, 2) + '\n');
+  const temporary = temporaryPath(repo);
+  const text = JSON.stringify(ledger, null, 2) + '\n';
+  try {
+    fs.writeFileSync(temporary, text, { flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (fs.lstatSync(temporary, { throwIfNoEntry: false })?.isSymbolicLink()) throw linkError(`.retro/${path.basename(temporary)}`);
+    fs.rmSync(temporary, { force: true });
+    fs.writeFileSync(temporary, text, { flag: 'wx' });
+  }
   fs.renameSync(temporary, ledgerPath(repo));
 }
 const day = (d) => d.toISOString().slice(0, 10);
@@ -280,7 +292,11 @@ const day = (d) => d.toISOString().slice(0, 10);
 // Commands that change the ledger hold .retro/ledger.lock while they read and
 // write it, so two runs at once cannot overwrite each other's entries. A lock
 // older than ten minutes was left by a run that crashed, and is taken over.
+// A symbolic link there is refused. Otherwise the old name is removed and
+// created again with wx instead of written to, so a hard link to a file
+// somewhere else loses its name here and the file itself is left alone.
 const LOCK_STALE_MS = 10 * 60_000;
+const busy = () => new Error('Another retro-ledger command is changing the ledger. Wait for it to finish, then try again.');
 function withLedgerLock(repo, fn) {
   ensureIgnored(repo);
   const lock = path.join(repo, '.retro', 'ledger.lock');
@@ -288,10 +304,17 @@ function withLedgerLock(repo, fn) {
     fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    let age = 0;
-    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { /* just released */ }
-    if (age < LOCK_STALE_MS) throw new Error('Another retro-ledger command is changing the ledger. Wait for it to finish, then try again.');
-    fs.writeFileSync(lock, `${process.pid}\n`);
+    let found = null;
+    try { found = fs.lstatSync(lock); } catch { /* just released */ }
+    if (found?.isSymbolicLink()) throw linkError('.retro/ledger.lock');
+    const age = found ? Date.now() - found.mtimeMs : 0;
+    if (age < LOCK_STALE_MS) throw busy();
+    fs.rmSync(lock, { force: true });
+    try {
+      fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' });
+    } catch (retryError) {
+      throw retryError.code === 'EEXIST' ? busy() : retryError;
+    }
   }
   try { return fn(); } finally { fs.rmSync(lock, { force: true }); }
 }
@@ -394,7 +417,24 @@ function legacyAudit(ctx) {
   return fs.existsSync(file) && committed && !committed.has('audit.jsonl') ? file : null;
 }
 
+// A repository can commit .retro, or a file in it, as a symbolic link to a
+// file anywhere on the machine, and every write would then land there. So
+// before anything is written in .retro/, a link at .retro, at one of these
+// names or at the temporary file saveLedger is about to use stops the command.
+// lstat looks at the name itself, not at what a link points to.
+const RETRO_FILES = ['.gitignore', 'ledger.json', 'audit.jsonl', 'ledger.lock'];
+const linkError = (name) => new Error(`${name} is a symbolic link. retro-ledger does not write through a link there, because the repository may have committed the link to make retro-ledger change a file somewhere else. Delete the link, then try again.`);
+function refuseLinks(repo) {
+  const folder = fs.lstatSync(path.join(repo, '.retro'), { throwIfNoEntry: false });
+  if (folder?.isSymbolicLink()) throw linkError('.retro');
+  if (!folder?.isDirectory()) return;
+  for (const name of [...RETRO_FILES, path.basename(temporaryPath(repo))]) {
+    if (fs.lstatSync(path.join(repo, '.retro', name), { throwIfNoEntry: false })?.isSymbolicLink()) throw linkError(`.retro/${name}`);
+  }
+}
+
 function ensureIgnored(repo) {
+  refuseLinks(repo);
   const file = path.join(repo, '.retro', '.gitignore');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
