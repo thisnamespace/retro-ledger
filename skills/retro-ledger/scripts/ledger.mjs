@@ -230,9 +230,11 @@ function timeBudget() {
 // Returns a test function that counts against a shared time budget.
 function matcher(pattern, spend) {
   const re = checkPattern(pattern);
-  re.test(''); // V8 interprets a regular expression's first run and compiles it for the second
+  // Asked first because V8 interprets a regular expression's first run and compiles it for the second.
+  const matchesEmpty = re.test('');
   return (text) => {
-    const hit = re.test(String(text).slice(0, PATTERN_TEXT_MAX));
+    const cut = String(text).slice(0, PATTERN_TEXT_MAX);
+    const hit = cut === '' ? matchesEmpty : re.test(cut);
     spend('pattern', pattern);
     return hit;
   };
@@ -248,6 +250,7 @@ const PATH_MAX = 200;
 const PATH_TEXT_MAX = 500;
 const FOLDERS = '\u0000'; // stands for "**/": nothing, or anything that ends in "/"
 const ANYTHING = '\u0001'; // stands for "**"
+const WILDCARD = new RegExp(`([*?${FOLDERS}${ANYTHING}])`);
 
 function checkPath(glob) {
   if (String(glob).length > PATH_MAX) throw new Error(`--path must be at most ${PATH_MAX} characters`);
@@ -255,25 +258,33 @@ function checkPath(glob) {
 
 const isLineEnd = (c) => c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
 
-// The positions in `text` that `token` can reach from the positions in `from`.
-function advance(token, text, from) {
-  const to = new Uint8Array(text.length + 1);
-  const first = from.indexOf(1);
-  if (token === '?') {
-    for (let i = first; i < text.length; i++) if (from[i] && text[i] !== '/') to[i + 1] = 1;
-    return to;
-  }
-  if (token !== '*' && token !== FOLDERS && token !== ANYTHING) {
-    for (let i = first; i !== -1; i = from.indexOf(1, i + 1)) if (text.startsWith(token, i)) to[i + token.length] = 1;
-    return to;
-  }
+// Each of these three marks in `to` the positions in `text` that a token can
+// reach from the positions in `from`: a "?", a run of ordinary characters, and
+// the wildcards that stretch.
+function stepOne(text, from, to) {
+  for (let i = from.indexOf(1); i !== -1 && i < text.length; i = from.indexOf(1, i + 1)) if (text[i] !== '/') to[i + 1] = 1;
+}
+
+function stepOver(run, text, from, to) {
+  for (let i = from.indexOf(1); i !== -1; i = from.indexOf(1, i + 1)) if (text.startsWith(run, i)) to[i + run.length] = 1;
+}
+
+function stretch(token, text, from, to) {
+  const stops = token === '*' ? (c) => c === '/' : isLineEnd;
   let open = false; // whether the token can stretch from an earlier position to this one
-  for (let i = first; i <= text.length; i++) {
+  for (let i = from.indexOf(1); i <= text.length; i++) {
     const before = text[i - 1];
-    if (open && (token === '*' ? before === '/' : isLineEnd(before))) open = false;
+    if (open && stops(before)) open = false;
     if (from[i] || (open && (token !== FOLDERS || before === '/'))) to[i] = 1;
     if (from[i]) open = true;
   }
+}
+
+function advance(token, text, from) {
+  const to = new Uint8Array(text.length + 1);
+  if (token === '?') stepOne(text, from, to);
+  else if (WILDCARD.test(token)) stretch(token, text, from, to);
+  else stepOver(token, text, from, to);
   return to;
 }
 
@@ -281,7 +292,7 @@ function advance(token, text, from) {
 // are cut to 500 characters first.
 export function pathMatcher(glob, spend = () => {}) {
   checkPath(glob);
-  const tokens = String(glob).replaceAll('**/', FOLDERS).replaceAll('**', ANYTHING).split(/([*?\u0000\u0001])/).filter(Boolean);
+  const tokens = String(glob).replaceAll('**/', FOLDERS).replaceAll('**', ANYTHING).split(WILDCARD).filter(Boolean);
   return {
     test(file) {
       const text = String(file).slice(0, PATH_TEXT_MAX);
