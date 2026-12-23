@@ -10,7 +10,7 @@ import {
   setup, evidence, add, check, decline, resolve, disclosure, log, loadLocal, loadLedger, stateDir, locate,
   checkPattern, globToRegExp, gitCommits, redact, CORRECTION, OPTIONS,
 } from '../skills/retro-ledger/scripts/ledger.mjs';
-import { status } from '../skills/retro-ledger/scripts/ledger.mjs';
+import { status, measure, pathMatcher } from '../skills/retro-ledger/scripts/ledger.mjs';
 import { detect } from '../skills/retro-ledger/scripts/sources.mjs';
 import { SCRIPT, at, history, ctxFor, claudeHome, copilotHome, write } from './helpers.mjs';
 
@@ -462,4 +462,127 @@ test('a planted row of alternatives is unavailable, and status and check answer 
   assert.deepEqual([shown.verdict, result.verdict], ['unavailable', 'unavailable']);
   assert.match(result.why, /more than 1,000 ways/);
   assert.equal(loadLedger(repo).entries[0].checks.length, 0, 'nothing was recorded for it');
+});
+
+test('pathMatcher gives the same answers as globToRegExp', () => {
+  const globs = [
+    'src/**', 'src/**/x.js', 'src/**/*.test.js', 'apps/*/src/**/__tests__/*.spec.*',
+    'a**b', '**.js', '***', '***/', '****', '**/**/', 'x**/y', 'a/**/b', 'a/**/', '**/*.md', '*', '?', '**', '**/', '',
+    'src/?.js', '?*', '*?', '**?', '?/**', 'a//b', '*/*', 'a*/', 'a.b', 'a+(b)|[c]{1}^$', '\\*', 'a*b*b', '\u0000', '\u0001x', '*\ud83d', '??.js',
+  ];
+  const paths = [
+    '', 'a', 'b', 'x.js', 'src', 'src/', 'src/x.js', 'src/a/x.js', 'src/a/b/x.js', 'src/ax.js', 'srcx', 'src/a.test.js', 'src/a/b.test.js',
+    'apps/web/src/__tests__/a.spec.ts', 'apps/web/src/a/b/__tests__/a.spec.ts', 'apps/a/b/src/__tests__/a.spec.ts', 'apps/web/src/a__tests__/a.spec.ts',
+    'ab', 'a/b', 'a/x/b', 'a/x/y/b', 'axb', 'a//b', 'x/y', 'xa/y', 'xa/b/y', 'xy', '.js', 'a/.js', '/', '//', 'a/', '/a', 'docs/a.md', 'a.md',
+    'a.b', 'axb', 'a+(b)|[c]{1}^$', '\\a', 'abb', 'abab',
+    'a\nb', 'a\nb/y', 'x\n/y', 'src/a\nb/x.js', '\n', 'a\n', 'x\r/y', 'a\u2028b', 'a\u2029/b',
+    '\ud83d\ude00', '\ud83d\ude00.js', 'src/\ud83d\ude00.js', '\u0000', 'a\u0000b', '\u0001x', 'src/\u0000/x.js',
+  ];
+  let matched = 0;
+  for (const glob of globs) {
+    const re = globToRegExp(glob);
+    const matcher = pathMatcher(glob);
+    for (const file of paths) {
+      assert.equal(matcher.test(file), re.test(file), `${JSON.stringify(glob)} against ${JSON.stringify(file)}`);
+      matched += re.test(file) ? 1 : 0;
+    }
+  }
+  assert.ok(matched > 100, `only ${matched} pairs matched, so the comparison says little`);
+});
+
+test('pathMatcher agrees with globToRegExp on every short glob and path from a small alphabet', () => {
+  const words = (letters, longest) => {
+    let last = [''];
+    const all = [''];
+    for (let n = 0; n < longest; n++) { last = last.flatMap((w) => letters.map((c) => w + c)); all.push(...last); }
+    return all;
+  };
+  const paths = words(['a', '/', '\n'], 5);
+  for (const glob of words(['*', '?', '/', 'a'], 5)) {
+    const re = globToRegExp(glob);
+    const matcher = pathMatcher(glob);
+    const wrong = paths.find((file) => matcher.test(file) !== re.test(file));
+    assert.equal(wrong, undefined, `${JSON.stringify(glob)} against ${JSON.stringify(wrong)}`);
+  }
+});
+
+test('a path glob with many * is matched quickly, and one over 200 characters is refused', () => {
+  const started = Date.now();
+  assert.equal(pathMatcher('*a'.repeat(12) + 'b').test('a'.repeat(40) + '.md'), false);
+  assert.equal(pathMatcher('*a'.repeat(99) + 'b').test('a'.repeat(500)), false);
+  assert.equal(pathMatcher('**a'.repeat(66)).test('a'.repeat(499) + 'b'), false);
+  assert.equal(pathMatcher('**a'.repeat(66)).test('a'.repeat(500)), true);
+  assert.equal(pathMatcher('**/'.repeat(66) + 'b').test('a/'.repeat(250)), false);
+  assert.ok(Date.now() - started < 1000);
+  assert.ok(pathMatcher('a'.repeat(200)).test('a'.repeat(200)));
+  assert.throws(() => pathMatcher('a'.repeat(201)), { message: '--path must be at most 200 characters' });
+});
+
+test('a path is cut to 500 characters before matching', () => {
+  const file = 'a'.repeat(500) + '/x.js';
+  assert.equal(pathMatcher('*').test(file), true);
+  assert.equal(pathMatcher('**/x.js').test(file), false);
+  assert.equal(pathMatcher('**/x.js').test('a'.repeat(495) + '/x.js'), true, 'exactly 500 characters');
+  assert.equal(pathMatcher('**/x.js').test('a'.repeat(496) + '/x.js'), false, 'the last character is cut');
+});
+
+test('add refuses a path glob over 200 characters, and one planted in the ledger is unavailable', () => {
+  const repo = history();
+  const ctx = ctxFor(repo);
+  const long = 'src/' + '*'.repeat(197);
+  for (const signal of ['revert', 'rework', 'manual']) {
+    assert.throws(() => add(ctx, at('2026-11-01'), { friction: 'x', file: 'CLAUDE.md', summary: 'y', signal, path: long }), /--path must be at most 200 characters/, signal);
+  }
+  assert.throws(() => add(ctx, at('2026-11-01'), { ...typos, path: long }), /--path must be at most 200 characters/);
+  assert.equal(loadLedger(repo).entries.length, 0);
+
+  add(ctx, at('2026-11-01'), { ...typos, path: 'src/**' });
+  const ledger = loadLedger(repo);
+  const planted = [{ type: 'commit-message', pattern: 'typo' }, { type: 'revert' }, { type: 'rework' }, { type: 'transcript', pattern: 'typo' }];
+  planted.forEach((signal, i) => ledger.entries.push({ ...ledger.entries[0], id: `R-00${i + 2}`, signal: { ...signal, path: long } }));
+  fs.writeFileSync(path.join(repo, '.retro', 'ledger.json'), JSON.stringify(ledger));
+  const shown = status(ctx, at('2026-11-29')).entries.map((e) => e.current);
+  const results = check(ctx, at('2026-11-29'), { all: true });
+  for (const list of [shown, results]) {
+    assert.notEqual(list[0].verdict, 'unavailable');
+    for (const result of list.slice(1)) {
+      assert.equal(result.verdict, 'unavailable');
+      assert.equal(result.why, '--path must be at most 200 characters');
+    }
+  }
+  assert.deepEqual(loadLedger(repo).entries.map((e) => e.checks.length), [1, 0, 0, 0, 0], 'nothing was recorded for the long ones');
+});
+
+test('a glob of many * planted in the ledger does not hold up status', () => {
+  const repo = history();
+  write(path.join(repo, `${'a'.repeat(40)}.md`), ['x']);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'feat: long name', '--date', '2026-11-25T12:00:00Z');
+  const ctx = ctxFor(repo);
+  add(ctx, at('2026-11-01'), { friction: 'Reverts', file: 'CLAUDE.md', summary: 'Run tests', signal: 'revert' });
+  const ledger = loadLedger(repo);
+  ledger.entries[0].signal.path = '*a'.repeat(12) + 'b';
+  fs.writeFileSync(path.join(repo, '.retro', 'ledger.json'), JSON.stringify(ledger));
+  const started = Date.now();
+  const { current } = status(ctx, at('2026-11-29')).entries[0];
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(current.after.total, 0);
+});
+
+test('paths and patterns share one 2-second budget', () => {
+  const ctx = ctxFor(history());
+  const now = Date.now;
+  // Measures November with a clock that moves on by `step` ms each time it is read.
+  const measured = (signal, step) => {
+    let clock = 0;
+    Date.now = () => (clock += step);
+    try { return measure(signal, ...window, ctx); } finally { Date.now = now; }
+  };
+  const revert = { type: 'revert', path: 'src/**' };
+  const message = { type: 'commit-message', pattern: 'typo' };
+  // Each of the 12 commits reads the clock once for its path and once for its subject.
+  assert.equal(measured(revert, 110).total, 12);
+  assert.equal(measured(message, 110).total, 12);
+  assert.throws(() => measured({ ...message, path: 'src/**' }, 110), { message: 'The pattern "typo" took longer than 2 seconds to count. Record the change again with a simpler pattern.' });
+  assert.throws(() => measured(revert, 1100), { message: 'The path "src/**" took longer than 2 seconds to count. Record the change again with a simpler path.' });
 });

@@ -69,6 +69,8 @@ export const CORRECTION = anyOf([
 
 // `*` matches within one folder name, `?` one character, and `**` any number
 // of folders: `src/**/x.js` matches src/x.js and src/a/b/x.js, not src/ax.js.
+// The commands match paths with pathMatcher, which cannot be made slow. This
+// stays as the short definition the tests compare it with.
 export function globToRegExp(glob) {
   const body = String(glob)
     .replace(/[.+^${}()|[\]\\]/g, String.raw`\$&`)
@@ -99,7 +101,8 @@ export function globToRegExp(glob) {
 //           part after a repeat is tried again for every way to reach it.
 //
 // Each text is cut to 500 characters, and a count that still takes longer than
-// two seconds in all stops with an error. That is checked after each text.
+// two seconds in all stops with an error. That is checked after each text and
+// each path.
 const PATTERN_MAX = 200;
 const PATTERN_TEXT_MAX = 500;
 const PATTERN_BUDGET_MS = 2000;
@@ -215,15 +218,79 @@ export function checkPattern(pattern) {
   return re;
 }
 
-// Returns a test function that counts against one shared time budget.
-function matcher(pattern) {
+// Starts the clock for one count. The function it returns is called after each
+// text or path is matched, and throws once the time is used up.
+function timeBudget() {
+  const started = Date.now();
+  return (kind, value) => {
+    if (Date.now() - started > PATTERN_BUDGET_MS) throw new Error(`The ${kind} ${JSON.stringify(value)} took longer than ${PATTERN_BUDGET_MS / 1000} seconds to count. Record the change again with a simpler ${kind}.`);
+  };
+}
+
+// Returns a test function that counts against a shared time budget.
+function matcher(pattern, spend) {
   const re = checkPattern(pattern);
   re.test(''); // V8 interprets a regular expression's first run and compiles it for the second
-  const started = Date.now();
   return (text) => {
     const hit = re.test(String(text).slice(0, PATTERN_TEXT_MAX));
-    if (Date.now() - started > PATTERN_BUDGET_MS) throw new Error(`The pattern ${JSON.stringify(pattern)} took longer than ${PATTERN_BUDGET_MS / 1000} seconds to count. Record the change again with a simpler pattern.`);
+    spend('pattern', pattern);
     return hit;
+  };
+}
+
+// ---- Paths -------------------------------------------------------------------
+// A signal's path comes from the ledger too. As a regular expression, each "*"
+// can multiply the time to match, so the glob is matched here one token at a
+// time instead: a token turns the set of positions in the path reached so far
+// into the next set. The time grows with the length of the glob times the
+// length of the path, whatever the glob holds.
+const PATH_MAX = 200;
+const PATH_TEXT_MAX = 500;
+const FOLDERS = '\u0000'; // stands for "**/": nothing, or anything that ends in "/"
+const ANYTHING = '\u0001'; // stands for "**"
+
+function checkPath(glob) {
+  if (String(glob).length > PATH_MAX) throw new Error(`--path must be at most ${PATH_MAX} characters`);
+}
+
+const isLineEnd = (c) => c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
+
+// The positions in `text` that `token` can reach from the positions in `from`.
+function advance(token, text, from) {
+  const to = new Uint8Array(text.length + 1);
+  const first = from.indexOf(1);
+  if (token === '?') {
+    for (let i = first; i < text.length; i++) if (from[i] && text[i] !== '/') to[i + 1] = 1;
+    return to;
+  }
+  if (token !== '*' && token !== FOLDERS && token !== ANYTHING) {
+    for (let i = first; i !== -1; i = from.indexOf(1, i + 1)) if (text.startsWith(token, i)) to[i + token.length] = 1;
+    return to;
+  }
+  let open = false; // whether the token can stretch from an earlier position to this one
+  for (let i = first; i <= text.length; i++) {
+    const before = text[i - 1];
+    if (open && (token === '*' ? before === '/' : isLineEnd(before))) open = false;
+    if (from[i] || (open && (token !== FOLDERS || before === '/'))) to[i] = 1;
+    if (from[i]) open = true;
+  }
+  return to;
+}
+
+// Matches a path against a glob with the same answers as globToRegExp. Paths
+// are cut to 500 characters first.
+export function pathMatcher(glob, spend = () => {}) {
+  checkPath(glob);
+  const tokens = String(glob).replaceAll('**/', FOLDERS).replaceAll('**', ANYTHING).split(/([*?\u0000\u0001])/).filter(Boolean);
+  return {
+    test(file) {
+      const text = String(file).slice(0, PATH_TEXT_MAX);
+      let reached = new Uint8Array(text.length + 1);
+      reached[0] = 1;
+      for (let i = 0; i < tokens.length && reached.includes(1); i++) reached = advance(tokens[i], text, reached);
+      spend('path', glob);
+      return reached[text.length] === 1;
+    },
   };
 }
 
@@ -273,17 +340,19 @@ export function followUps(commits, hours, pathRe) {
 
 // Returns { count, total, unit }. The rate that gets compared is count / total.
 export function measure(signal, from, to, ctx) {
-  const pathRe = signal.path ? globToRegExp(signal.path) : null;
+  if (signal.path) checkPath(signal.path);
   if (signal.type === 'transcript') {
     const { sessions } = sessionsIn(ctx, from, to);
-    const matches = matcher(signal.pattern);
+    const matches = matcher(signal.pattern, timeBudget());
     return { count: sessions.filter((s) => s.human.some(matches)).length, total: sessions.length, unit: 'sessions' };
   }
   const commits = gitCommits(ctx.repo, from, to);
+  const spend = timeBudget(); // starts after git has answered, so only matching counts
+  const pathRe = signal.path ? pathMatcher(signal.path, spend) : null;
   const scoped = commits.filter((c) => touches(c, pathRe));
   let count;
   if (signal.type === 'revert') count = scoped.filter(isRevert).length;
-  else if (signal.type === 'commit-message') { const matches = matcher(signal.pattern); count = scoped.filter((c) => matches(c.subject)).length; }
+  else if (signal.type === 'commit-message') { const matches = matcher(signal.pattern, spend); count = scoped.filter((c) => matches(c.subject)).length; }
   else if (signal.type === 'rework') count = followUps(commits, signal.hours ?? 24, pathRe).length;
   else throw new Error(`Unknown signal type: ${signal.type}`);
   return { count, total: scoped.length, unit: 'commits' };
@@ -784,11 +853,14 @@ const checkKind = (kind) => {
   return kind;
 };
 
-// The signal an `add` measures, from its flags. A pattern is checked before it is stored.
+// The signal an `add` measures, from its flags. A pattern and a path are checked before they are stored.
 function signalFrom(opts) {
   const signal = { type: opts.signal };
   if (opts.pattern) signal.pattern = opts.pattern;
-  if (opts.path) signal.path = opts.path;
+  if (opts.path) {
+    checkPath(opts.path);
+    signal.path = opts.path;
+  }
   if (opts.hours !== undefined) signal.hours = whole(opts.hours, 'hours', 1, 8760);
   if (['commit-message', 'transcript'].includes(signal.type)) {
     if (!signal.pattern) throw new Error(`--pattern is required for ${signal.type}`);
