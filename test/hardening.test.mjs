@@ -10,6 +10,7 @@ import {
   setup, evidence, add, check, decline, resolve, disclosure, log, loadLocal, loadLedger, stateDir, locate,
   checkPattern, globToRegExp, gitCommits, redact, CORRECTION, OPTIONS,
 } from '../skills/retro-ledger/scripts/ledger.mjs';
+import { status } from '../skills/retro-ledger/scripts/ledger.mjs';
 import { detect } from '../skills/retro-ledger/scripts/sources.mjs';
 import { SCRIPT, at, history, ctxFor, claudeHome, copilotHome, write } from './helpers.mjs';
 
@@ -406,4 +407,59 @@ test('an empty character class does not hide the rest of a pattern from the chec
   assert.throws(() => checkPattern('[](a+)+$|(a+)+$[x]'), /repeats a group that itself contains a repeat/);
   assert.throws(() => checkPattern('[^](a)\\1[^]'), /back-reference/);
   for (const ok of ['fix[^]*typo', '[^\\]]+ typo', '[\\]a]+', '[^(+]+ again']) assert.ok(checkPattern(ok) instanceof RegExp, ok);
+});
+
+const anyOneOf = (n) => `(?:${Array(n).fill('.').join('|')})`; // n alternatives that each match any character
+
+test('a pattern whose alternatives, repeats and length multiply into slow matching is refused', () => {
+  const refused = [
+    ['(?:.|.)'.repeat(28) + '$x', /alternatives that combine in more than 1,000 ways/],
+    [anyOneOf(22).repeat(4) + '$x', /alternatives that combine in more than 1,000 ways/],
+    ['.*.?.?.?.?.*$x', /combines too many repeated parts, optional parts and alternatives/],
+    ['.*(?:.|.)(?:.|.)(?:.|.).*$x', /combines too many repeated parts/],
+    ['.*' + anyOneOf(10).repeat(3) + '.*$x', /combines too many repeated parts/],
+    ['.*.{501}$x', /combines too many repeated parts/],
+    // Within the limits on alternatives and repeats, but the parts after them are tried again each time.
+    ['.*' + anyOneOf(5).repeat(3) + anyOneOf(4) + '(.)'.repeat(46), /is too long for the repeated parts/],
+    ['.*.*' + '.'.repeat(64) + '$x', /is too long for the repeated parts/],
+    ['.*.*' + '\\w'.repeat(64) + '$x', /is too long for the repeated parts/],
+    ['.*.*' + '[^x]'.repeat(48) + '$x', /is too long for the repeated parts/],
+    // An empty class does not hide a shape from these limits either.
+    ['[^]' + '(?:.|.)'.repeat(20) + '$[^]', /alternatives that combine in more than 1,000 ways/],
+  ];
+  for (const [pattern, why] of refused) {
+    assert.ok(pattern.length <= 200, `${pattern} is refused for its length, not its shape`);
+    assert.throws(() => checkPattern(pattern), (error) => why.test(error.message) && error.message.endsWith('which can make matching very slow. Use a simpler pattern.'), pattern);
+  }
+});
+
+test('ordinary patterns with alternatives and repeats are still accepted', () => {
+  const accepted = [
+    'typo', '^fix(ed)?\\b.*typo', '\\b(lint|format|prettier)\\b', 'fix.*lint.*error', 'ENOENT|EACCES', '^(fixup|squash)!', '[a-z]+ again$', 'a{2,3}b?',
+    '\\bfix\\b.*\\btests?\\b|\\bbroke\\b',
+    'fix.*lint|broke.*build', // alternatives add up, so two branches with one repeat each stay light
+    '\\b(add|use)(ed|s)?\\b.*(test|spec)s?',
+    '(a|b) (c|d)|(e|f) (g|h)',
+    'a|'.repeat(99) + 'a',
+    anyOneOf(10).repeat(3), // 1,000 ways, the most allowed
+  ];
+  for (const pattern of accepted) assert.ok(checkPattern(pattern) instanceof RegExp, pattern);
+  assert.throws(() => checkPattern(anyOneOf(10).repeat(3) + '(?:a|b)'), /more than 1,000 ways/);
+});
+
+test('a planted row of alternatives is unavailable, and status and check answer quickly', () => {
+  const repo = history();
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'a'.repeat(48), '--date', '2026-11-25T12:00:00Z');
+  const ctx = ctxFor(repo);
+  add(ctx, at('2026-11-01'), typos);
+  const ledger = loadLedger(repo);
+  ledger.entries[0].signal.pattern = '(?:.|.)'.repeat(28) + '$x';
+  fs.writeFileSync(path.join(repo, '.retro', 'ledger.json'), JSON.stringify(ledger));
+  const started = Date.now();
+  const shown = status(ctx, at('2026-11-29')).entries[0].current;
+  const [result] = check(ctx, at('2026-11-29'), { all: true });
+  assert.ok(Date.now() - started < 5000);
+  assert.deepEqual([shown.verdict, result.verdict], ['unavailable', 'unavailable']);
+  assert.match(result.why, /more than 1,000 ways/);
+  assert.equal(loadLedger(repo).entries[0].checks.length, 0, 'nothing was recorded for it');
 });

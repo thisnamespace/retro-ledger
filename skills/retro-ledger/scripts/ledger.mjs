@@ -87,11 +87,25 @@ export function globToRegExp(glob) {
 // expression part-way, so the shapes that can take minutes to match are
 // refused instead: a repeated group that itself contains a repeat or a "|"
 // (such as (a+)+ or (a|aa)+), back-references, more than two repeated parts
-// and more than four optional ones. Each text is cut to 500 characters, and a
-// count that still takes longer than two seconds in all stops with an error.
+// and more than four optional ones. Shapes that pass those rules can still be
+// slow together, so three totals are limited too:
+//
+//   ways    how many ways the "|" alternatives combine. Alternatives add up,
+//           and parts that follow each other multiply.
+//   weight  ways, multiplied by 2 for each optional part, by 500 for each part
+//           that repeats without limit and by its maximum for a bounded one.
+//   work    weight, multiplied by the length of the pattern, where a plain
+//           character counts 1 and a class, a "." or a group counts 10. The
+//           part after a repeat is tried again for every way to reach it.
+//
+// Each text is cut to 500 characters, and a count that still takes longer than
+// two seconds in all stops with an error. That is checked after each text.
 const PATTERN_MAX = 200;
 const PATTERN_TEXT_MAX = 500;
 const PATTERN_BUDGET_MS = 2000;
+const PATTERN_WAYS_MAX = 1000;
+const PATTERN_WEIGHT_MAX = 250_000;
+const PATTERN_WORK_MAX = 20_000_000;
 
 // The most times a quantifier lets its part repeat. `q` is the match for
 // `?`, `*`, `+`, `{n}`, `{n,}` or `{n,m}`.
@@ -116,32 +130,51 @@ const groupPrefixLength = (pattern, open) =>
 
 const quantifierAt = (pattern, i) => pattern.slice(i).match(/^(?:([*+?])|\{(\d+)(,(\d*))?\})\??/);
 
+// One frame per open group: whether it holds a repeat, whether it holds a "|",
+// the ways and weight of the alternative being read, and the totals of the
+// alternatives before it.
+const newFrame = () => ({ repeats: false, alternation: false, ways: 1, weight: 1, totalWays: 0, totalWeight: 0 });
+
+// Adds the alternative that just ended to its group's totals.
+function closeAlternative(frame) {
+  frame.totalWays += frame.ways;
+  frame.totalWeight += frame.weight;
+  frame.ways = 1;
+  frame.weight = 1;
+}
+
 // One part of a pattern, starting at `i`: where it ends, the group that closes
-// there if it is a ")", and whether a quantifier after it counts. Opening a
-// group and "|" update the frames but are not parts a quantifier applies to.
+// there if it is a ")", whether a quantifier after it counts, and its length
+// as the work limit counts it. Opening a group and "|" update the frames but
+// are not parts a quantifier applies to.
 function readPart(pattern, i, frames, refuse) {
   const c = pattern[i];
   if (c === '(') {
-    frames.push({ repeats: false, alternation: false });
-    return { end: i + groupPrefixLength(pattern, i), group: null, quantifiable: false };
+    frames.push(newFrame());
+    return { end: i + groupPrefixLength(pattern, i), group: null, quantifiable: false, length: 10 };
   }
   if (c === '|') {
     frames.at(-1).alternation = true;
-    return { end: i, group: null, quantifiable: false };
+    closeAlternative(frames.at(-1));
+    return { end: i, group: null, quantifiable: false, length: 0 };
   }
   if (c === '\\') {
     if (/[1-9k]/.test(pattern[i + 1] ?? '')) refuse('uses a back-reference');
-    return { end: i + 1, group: null, quantifiable: true };
+    const plain = /[^A-Za-z0-9]|[bB]/.test(pattern[i + 1] ?? ''); // escaped punctuation, \b and \B
+    return { end: i + 1, group: null, quantifiable: true, length: plain ? 1 : 10 };
   }
-  if (c === '[') return { end: classEnd(pattern, i), group: null, quantifiable: true };
+  if (c === '[') return { end: classEnd(pattern, i), group: null, quantifiable: true, length: 10 };
   if (c === ')') {
     const group = frames.pop();
     const parent = frames.at(-1);
     parent.repeats ||= group.repeats;
     parent.alternation ||= group.alternation;
-    return { end: i, group, quantifiable: true };
+    closeAlternative(group);
+    parent.ways *= group.totalWays;
+    parent.weight *= group.totalWeight;
+    return { end: i, group, quantifiable: true, length: 0 };
   }
-  return { end: i, group: null, quantifiable: true };
+  return { end: i, group: null, quantifiable: true, length: c === '.' ? 10 : 1 };
 }
 
 export function checkPattern(pattern) {
@@ -149,34 +182,43 @@ export function checkPattern(pattern) {
   let re;
   try { re = new RegExp(pattern, 'i'); } catch (error) { throw new Error(`--pattern is not a valid regular expression: ${error.message}`); }
   const refuse = (why) => { throw new Error(`--pattern ${why}, which can make matching very slow. Use a simpler pattern.`); };
-  // One frame per open group: whether it holds a repeat, and whether it holds a "|".
-  const frames = [{ repeats: false, alternation: false }];
+  const whole = newFrame();
+  const frames = [whole];
   const counts = { repeated: 0, optional: 0 };
 
   // A quantifier `q` applies to what came just before it, which is `group` if a group closed there.
   const quantify = (q, group) => {
     const frame = frames.at(-1);
+    const max = quantifierMax(q);
     frame.repeats = true;
-    if (quantifierMax(q) <= 1) { counts.optional++; return; }
+    if (max <= 1) { frame.weight *= 2; counts.optional++; return; }
+    frame.weight *= max === Infinity ? PATTERN_TEXT_MAX : max;
     if (group && (group.repeats || group.alternation)) refuse('repeats a group that itself contains a repeat or a "|"');
     counts.repeated++;
   };
 
   let i = 0;
+  let length = 0;
   while (i < pattern.length) {
-    const { end, group, quantifiable } = readPart(pattern, i, frames, refuse);
+    const { end, group, quantifiable, length: added } = readPart(pattern, i, frames, refuse);
+    length += added;
     const q = quantifiable ? quantifierAt(pattern, end + 1) : null;
     if (q) quantify(q, group);
     i = end + 1 + (q ? q[0].length : 0);
   }
   if (counts.repeated > 2) refuse(String.raw`has more than two repeated parts, such as .* or \w+`);
   if (counts.optional > 4) refuse('has more than four optional parts');
+  closeAlternative(whole);
+  if (whole.totalWays > PATTERN_WAYS_MAX) refuse('has alternatives that combine in more than 1,000 ways');
+  if (whole.totalWeight > PATTERN_WEIGHT_MAX) refuse('combines too many repeated parts, optional parts and alternatives');
+  if (whole.totalWeight * length > PATTERN_WORK_MAX) refuse('is too long for the repeated parts, optional parts and alternatives it has');
   return re;
 }
 
 // Returns a test function that counts against one shared time budget.
 function matcher(pattern) {
   const re = checkPattern(pattern);
+  re.test(''); // V8 interprets a regular expression's first run and compiles it for the second
   const started = Date.now();
   return (text) => {
     const hit = re.test(String(text).slice(0, PATTERN_TEXT_MAX));

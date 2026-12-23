@@ -70,7 +70,15 @@ Git signals can be limited to a path with a glob such as `src/**`. `*` matches w
 
 Commits are counted by author date, which a rebase keeps, so rebasing does not move a commit from before a change to after it.
 
-A pattern is stored in the ledger, which anyone who can push to the repository can edit, and some regular expressions take minutes to fail against the wrong text. So a pattern is refused if it repeats a group that itself contains a repeat or a `|` (such as `(a+)+`), uses a back-reference, or has more than two repeated parts or four optional ones. Each text is cut to 500 characters before matching. If counting still takes more than 2 seconds, `check` reports the change as `unavailable` instead of hanging.
+A pattern is stored in the ledger, which anyone who can push to the repository can edit, and some regular expressions take minutes to fail against the wrong text. So a pattern is refused if it repeats a group that itself contains a repeat or a `|` (such as `(a+)+`), uses a back-reference, or has more than two repeated parts or four optional ones.
+
+Parts that pass those rules one by one can still be slow together, so a pattern is also refused for any of these:
+
+- Its alternatives, the parts separated by `|`, combine in more than 1,000 ways. Three groups of 10 alternatives in a row make 1,000.
+- Its weight is over 250,000. The weight starts from those combinations and is multiplied by 500 for each part that repeats without limit, by the maximum for a part such as `a{2,30}`, and by 2 for each optional part. The weights of alternatives are added together. `fix.*lint.*error` has two `.*`, so its weight is 250,000, the most allowed.
+- Its weight multiplied by its length is over 20,000,000. For this, a plain character counts as 1, and a `.`, a class such as `[a-z]` or `\w`, or a group counts as 10. A pattern with two `.*` can have a length of 80, and `fix.*lint.*error` has 32.
+
+Each text is cut to 500 characters before matching. If counting still takes more than 2 seconds, `check` reports the change as `unavailable`. The time is checked after each text, because JavaScript cannot interrupt a match that has started, so one slow match can go over the 2 seconds before counting stops.
 
 ## What it reads
 
