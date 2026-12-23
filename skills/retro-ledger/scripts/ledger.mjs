@@ -69,6 +69,8 @@ export const CORRECTION = anyOf([
 
 // `*` matches within one folder name, `?` one character, and `**` any number
 // of folders: `src/**/x.js` matches src/x.js and src/a/b/x.js, not src/ax.js.
+// The commands match paths with pathMatcher, which cannot be made slow. This
+// stays as the short definition the tests compare it with.
 export function globToRegExp(glob) {
   const body = String(glob)
     .replace(/[.+^${}()|[\]\\]/g, String.raw`\$&`)
@@ -87,11 +89,26 @@ export function globToRegExp(glob) {
 // expression part-way, so the shapes that can take minutes to match are
 // refused instead: a repeated group that itself contains a repeat or a "|"
 // (such as (a+)+ or (a|aa)+), back-references, more than two repeated parts
-// and more than four optional ones. Each text is cut to 500 characters, and a
-// count that still takes longer than two seconds in all stops with an error.
+// and more than four optional ones. Shapes that pass those rules can still be
+// slow together, so three totals are limited too:
+//
+//   ways    how many ways the "|" alternatives combine. Alternatives add up,
+//           and parts that follow each other multiply.
+//   weight  ways, multiplied by 2 for each optional part, by 500 for each part
+//           that repeats without limit and by its maximum for a bounded one.
+//   work    weight, multiplied by the length of the pattern, where a plain
+//           character counts 1 and a class, a "." or a group counts 10. The
+//           part after a repeat is tried again for every way to reach it.
+//
+// Each text is cut to 500 characters, and a count that still takes longer than
+// two seconds in all stops with an error. That is checked after each text and
+// each path.
 const PATTERN_MAX = 200;
 const PATTERN_TEXT_MAX = 500;
 const PATTERN_BUDGET_MS = 2000;
+const PATTERN_WAYS_MAX = 1000;
+const PATTERN_WEIGHT_MAX = 250_000;
+const PATTERN_WORK_MAX = 20_000_000;
 
 // The most times a quantifier lets its part repeat. `q` is the match for
 // `?`, `*`, `+`, `{n}`, `{n,}` or `{n,m}`.
@@ -102,10 +119,10 @@ function quantifierMax(q) {
 }
 
 // Where a character class that opens at `start` ends: the index of its "]".
+// In JavaScript a "]" straight after "[" or "[^" closes the class.
 function classEnd(pattern, start) {
   let i = start + 1;
   if (pattern[i] === '^') i++;
-  if (pattern[i] === ']') i++;
   while (i < pattern.length && pattern[i] !== ']') i += pattern[i] === '\\' ? 2 : 1;
   return i;
 }
@@ -116,32 +133,51 @@ const groupPrefixLength = (pattern, open) =>
 
 const quantifierAt = (pattern, i) => pattern.slice(i).match(/^(?:([*+?])|\{(\d+)(,(\d*))?\})\??/);
 
+// One frame per open group: whether it holds a repeat, whether it holds a "|",
+// the ways and weight of the alternative being read, and the totals of the
+// alternatives before it.
+const newFrame = () => ({ repeats: false, alternation: false, ways: 1, weight: 1, totalWays: 0, totalWeight: 0 });
+
+// Adds the alternative that just ended to its group's totals.
+function closeAlternative(frame) {
+  frame.totalWays += frame.ways;
+  frame.totalWeight += frame.weight;
+  frame.ways = 1;
+  frame.weight = 1;
+}
+
 // One part of a pattern, starting at `i`: where it ends, the group that closes
-// there if it is a ")", and whether a quantifier after it counts. Opening a
-// group and "|" update the frames but are not parts a quantifier applies to.
+// there if it is a ")", whether a quantifier after it counts, and its length
+// as the work limit counts it. Opening a group and "|" update the frames but
+// are not parts a quantifier applies to.
 function readPart(pattern, i, frames, refuse) {
   const c = pattern[i];
   if (c === '(') {
-    frames.push({ repeats: false, alternation: false });
-    return { end: i + groupPrefixLength(pattern, i), group: null, quantifiable: false };
+    frames.push(newFrame());
+    return { end: i + groupPrefixLength(pattern, i), group: null, quantifiable: false, length: 10 };
   }
   if (c === '|') {
     frames.at(-1).alternation = true;
-    return { end: i, group: null, quantifiable: false };
+    closeAlternative(frames.at(-1));
+    return { end: i, group: null, quantifiable: false, length: 0 };
   }
   if (c === '\\') {
     if (/[1-9k]/.test(pattern[i + 1] ?? '')) refuse('uses a back-reference');
-    return { end: i + 1, group: null, quantifiable: true };
+    const plain = /[^A-Za-z0-9]|[bB]/.test(pattern[i + 1] ?? ''); // escaped punctuation, \b and \B
+    return { end: i + 1, group: null, quantifiable: true, length: plain ? 1 : 10 };
   }
-  if (c === '[') return { end: classEnd(pattern, i), group: null, quantifiable: true };
+  if (c === '[') return { end: classEnd(pattern, i), group: null, quantifiable: true, length: 10 };
   if (c === ')') {
     const group = frames.pop();
     const parent = frames.at(-1);
     parent.repeats ||= group.repeats;
     parent.alternation ||= group.alternation;
-    return { end: i, group, quantifiable: true };
+    closeAlternative(group);
+    parent.ways *= group.totalWays;
+    parent.weight *= group.totalWeight;
+    return { end: i, group, quantifiable: true, length: 0 };
   }
-  return { end: i, group: null, quantifiable: true };
+  return { end: i, group: null, quantifiable: true, length: c === '.' ? 10 : 1 };
 }
 
 export function checkPattern(pattern) {
@@ -149,39 +185,123 @@ export function checkPattern(pattern) {
   let re;
   try { re = new RegExp(pattern, 'i'); } catch (error) { throw new Error(`--pattern is not a valid regular expression: ${error.message}`); }
   const refuse = (why) => { throw new Error(`--pattern ${why}, which can make matching very slow. Use a simpler pattern.`); };
-  // One frame per open group: whether it holds a repeat, and whether it holds a "|".
-  const frames = [{ repeats: false, alternation: false }];
+  const whole = newFrame();
+  const frames = [whole];
   const counts = { repeated: 0, optional: 0 };
 
   // A quantifier `q` applies to what came just before it, which is `group` if a group closed there.
   const quantify = (q, group) => {
     const frame = frames.at(-1);
+    const max = quantifierMax(q);
     frame.repeats = true;
-    if (quantifierMax(q) <= 1) { counts.optional++; return; }
+    if (max <= 1) { frame.weight *= 2; counts.optional++; return; }
+    frame.weight *= max === Infinity ? PATTERN_TEXT_MAX : max;
     if (group && (group.repeats || group.alternation)) refuse('repeats a group that itself contains a repeat or a "|"');
     counts.repeated++;
   };
 
   let i = 0;
+  let length = 0;
   while (i < pattern.length) {
-    const { end, group, quantifiable } = readPart(pattern, i, frames, refuse);
+    const { end, group, quantifiable, length: added } = readPart(pattern, i, frames, refuse);
+    length += added;
     const q = quantifiable ? quantifierAt(pattern, end + 1) : null;
     if (q) quantify(q, group);
     i = end + 1 + (q ? q[0].length : 0);
   }
   if (counts.repeated > 2) refuse(String.raw`has more than two repeated parts, such as .* or \w+`);
   if (counts.optional > 4) refuse('has more than four optional parts');
+  closeAlternative(whole);
+  if (whole.totalWays > PATTERN_WAYS_MAX) refuse('has alternatives that combine in more than 1,000 ways');
+  if (whole.totalWeight > PATTERN_WEIGHT_MAX) refuse('combines too many repeated parts, optional parts and alternatives');
+  if (whole.totalWeight * length > PATTERN_WORK_MAX) refuse('is too long for the repeated parts, optional parts and alternatives it has');
   return re;
 }
 
-// Returns a test function that counts against one shared time budget.
-function matcher(pattern) {
-  const re = checkPattern(pattern);
+// Starts the clock for one count. The function it returns is called after each
+// text or path is matched, and throws once the time is used up.
+function timeBudget() {
   const started = Date.now();
+  return (kind, value) => {
+    if (Date.now() - started > PATTERN_BUDGET_MS) throw new Error(`The ${kind} ${JSON.stringify(value)} took longer than ${PATTERN_BUDGET_MS / 1000} seconds to count. Record the change again with a simpler ${kind}.`);
+  };
+}
+
+// Returns a test function that counts against a shared time budget.
+function matcher(pattern, spend) {
+  const re = checkPattern(pattern);
+  // Asked first because V8 interprets a regular expression's first run and compiles it for the second.
+  const matchesEmpty = re.test('');
   return (text) => {
-    const hit = re.test(String(text).slice(0, PATTERN_TEXT_MAX));
-    if (Date.now() - started > PATTERN_BUDGET_MS) throw new Error(`The pattern ${JSON.stringify(pattern)} took longer than ${PATTERN_BUDGET_MS / 1000} seconds to count. Record the change again with a simpler pattern.`);
+    const cut = String(text).slice(0, PATTERN_TEXT_MAX);
+    const hit = cut === '' ? matchesEmpty : re.test(cut);
+    spend('pattern', pattern);
     return hit;
+  };
+}
+
+// ---- Paths -------------------------------------------------------------------
+// A signal's path comes from the ledger too. As a regular expression, each "*"
+// can multiply the time to match, so the glob is matched here one token at a
+// time instead: a token turns the set of positions in the path reached so far
+// into the next set. The time grows with the length of the glob times the
+// length of the path, whatever the glob holds.
+const PATH_MAX = 200;
+const PATH_TEXT_MAX = 500;
+const FOLDERS = '\u0000'; // stands for "**/": nothing, or anything that ends in "/"
+const ANYTHING = '\u0001'; // stands for "**"
+const WILDCARD = new RegExp(`([*?${FOLDERS}${ANYTHING}])`);
+
+function checkPath(glob) {
+  if (String(glob).length > PATH_MAX) throw new Error(`--path must be at most ${PATH_MAX} characters`);
+}
+
+const isLineEnd = (c) => c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
+
+// Each of these three marks in `to` the positions in `text` that a token can
+// reach from the positions in `from`: a "?", a run of ordinary characters, and
+// the wildcards that stretch.
+function stepOne(text, from, to) {
+  for (let i = from.indexOf(1); i !== -1 && i < text.length; i = from.indexOf(1, i + 1)) if (text[i] !== '/') to[i + 1] = 1;
+}
+
+function stepOver(run, text, from, to) {
+  for (let i = from.indexOf(1); i !== -1; i = from.indexOf(1, i + 1)) if (text.startsWith(run, i)) to[i + run.length] = 1;
+}
+
+function stretch(token, text, from, to) {
+  const stops = token === '*' ? (c) => c === '/' : isLineEnd;
+  let open = false; // whether the token can stretch from an earlier position to this one
+  for (let i = from.indexOf(1); i <= text.length; i++) {
+    const before = text[i - 1];
+    if (open && stops(before)) open = false;
+    if (from[i] || (open && (token !== FOLDERS || before === '/'))) to[i] = 1;
+    if (from[i]) open = true;
+  }
+}
+
+function advance(token, text, from) {
+  const to = new Uint8Array(text.length + 1);
+  if (token === '?') stepOne(text, from, to);
+  else if (WILDCARD.test(token)) stretch(token, text, from, to);
+  else stepOver(token, text, from, to);
+  return to;
+}
+
+// Matches a path against a glob with the same answers as globToRegExp. Paths
+// are cut to 500 characters first.
+export function pathMatcher(glob, spend = () => {}) {
+  checkPath(glob);
+  const tokens = String(glob).replaceAll('**/', FOLDERS).replaceAll('**', ANYTHING).split(WILDCARD).filter(Boolean);
+  return {
+    test(file) {
+      const text = String(file).slice(0, PATH_TEXT_MAX);
+      let reached = new Uint8Array(text.length + 1);
+      reached[0] = 1;
+      for (let i = 0; i < tokens.length && reached.includes(1); i++) reached = advance(tokens[i], text, reached);
+      spend('path', glob);
+      return reached[text.length] === 1;
+    },
   };
 }
 
@@ -231,17 +351,19 @@ export function followUps(commits, hours, pathRe) {
 
 // Returns { count, total, unit }. The rate that gets compared is count / total.
 export function measure(signal, from, to, ctx) {
-  const pathRe = signal.path ? globToRegExp(signal.path) : null;
+  if (signal.path) checkPath(signal.path);
   if (signal.type === 'transcript') {
     const { sessions } = sessionsIn(ctx, from, to);
-    const matches = matcher(signal.pattern);
+    const matches = matcher(signal.pattern, timeBudget());
     return { count: sessions.filter((s) => s.human.some(matches)).length, total: sessions.length, unit: 'sessions' };
   }
   const commits = gitCommits(ctx.repo, from, to);
+  const spend = timeBudget(); // starts after git has answered, so only matching counts
+  const pathRe = signal.path ? pathMatcher(signal.path, spend) : null;
   const scoped = commits.filter((c) => touches(c, pathRe));
   let count;
   if (signal.type === 'revert') count = scoped.filter(isRevert).length;
-  else if (signal.type === 'commit-message') { const matches = matcher(signal.pattern); count = scoped.filter((c) => matches(c.subject)).length; }
+  else if (signal.type === 'commit-message') { const matches = matcher(signal.pattern, spend); count = scoped.filter((c) => matches(c.subject)).length; }
   else if (signal.type === 'rework') count = followUps(commits, signal.hours ?? 24, pathRe).length;
   else throw new Error(`Unknown signal type: ${signal.type}`);
   return { count, total: scoped.length, unit: 'commits' };
@@ -742,11 +864,14 @@ const checkKind = (kind) => {
   return kind;
 };
 
-// The signal an `add` measures, from its flags. A pattern is checked before it is stored.
+// The signal an `add` measures, from its flags. A pattern and a path are checked before they are stored.
 function signalFrom(opts) {
   const signal = { type: opts.signal };
   if (opts.pattern) signal.pattern = opts.pattern;
-  if (opts.path) signal.path = opts.path;
+  if (opts.path) {
+    checkPath(opts.path);
+    signal.path = opts.path;
+  }
   if (opts.hours !== undefined) signal.hours = whole(opts.hours, 'hours', 1, 8760);
   if (['commit-message', 'transcript'].includes(signal.type)) {
     if (!signal.pattern) throw new Error(`--pattern is required for ${signal.type}`);
