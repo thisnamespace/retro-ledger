@@ -102,10 +102,10 @@ function quantifierMax(q) {
 }
 
 // Where a character class that opens at `start` ends: the index of its "]".
+// In JavaScript a "]" straight after "[" or "[^" closes the class.
 function classEnd(pattern, start) {
   let i = start + 1;
   if (pattern[i] === '^') i++;
-  if (pattern[i] === ']') i++;
   while (i < pattern.length && pattern[i] !== ']') i += pattern[i] === '\\' ? 2 : 1;
   return i;
 }

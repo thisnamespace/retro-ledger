@@ -19,6 +19,7 @@ Installs follow `main`, so a tag marks a point worth naming, not a separate buil
 
 - With deja switched on, retro-ledger runs the program that `setup` lists under `locations`. Before, it ran the name `deja` and let the operating system look it up again, and on Windows that search checks the current folder first, so a `deja.exe` or `deja.com` committed to a repository's root could run in place of the one on your `PATH`. A `deja.cmd` is still never run: `setup` reports deja as `unreadable`. ([#31](https://github.com/thisnamespace/retro-ledger/issues/31))
 - retro-ledger no longer writes through a symbolic link in `.retro/`. A repository could commit `.retro`, or the `.gitignore`, `ledger.json`, `audit.jsonl`, `ledger.lock` or `ledger.json.<process id>.tmp` in it, as a link to somewhere else on your machine, and the commands that write in `.retro/` would then change files there. Now a command that would write in `.retro/` stops first and names the link. A lock or temporary file left by a crash is deleted and created again instead of written over. ([#33](https://github.com/thisnamespace/retro-ledger/issues/33))
+- `[]` or `[^]` in a pattern could hide a refused shape after it, so `[^](a+)+$[^]` was accepted. The check now reads both as complete character classes, as JavaScript does. A pattern already in a ledger that relied on this comes back from `check` and `status` as `unavailable`. ([#34](https://github.com/thisnamespace/retro-ledger/issues/34))
 
 ## 0.2.0, 30 November 2026
 

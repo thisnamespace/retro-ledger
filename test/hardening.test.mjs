@@ -399,3 +399,11 @@ test('a temporary ledger file left by a crashed run does not stop the next save'
   assert.equal(loadLedger(repo).entries.length, 1);
   assert.equal(fs.existsSync(leftover), false);
 });
+
+test('an empty character class does not hide the rest of a pattern from the checks', () => {
+  // "[]" and "[^]" are complete classes in JavaScript, so what follows them is part of the pattern.
+  assert.throws(() => checkPattern('[^](a+)+$[^]'), /repeats a group that itself contains a repeat/);
+  assert.throws(() => checkPattern('[](a+)+$|(a+)+$[x]'), /repeats a group that itself contains a repeat/);
+  assert.throws(() => checkPattern('[^](a)\\1[^]'), /back-reference/);
+  for (const ok of ['fix[^]*typo', '[^\\]]+ typo', '[\\]a]+', '[^(+]+ again']) assert.ok(checkPattern(ok) instanceof RegExp, ok);
+});
