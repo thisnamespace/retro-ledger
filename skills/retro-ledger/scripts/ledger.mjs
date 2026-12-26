@@ -1009,30 +1009,33 @@ function parseArgs(argv) {
   return opts;
 }
 
+// A Map, so that inherited names such as "constructor" are not commands.
+const COMMANDS = new Map([
+  ['setup', (ctx, today, opts) => setup(ctx, today, { disable: opts.disable, enable: opts.enable, share: opts.share, unshare: opts.unshare })],
+  ['disclosure', (ctx) => disclosure(ctx)],
+  ['evidence', (ctx, today, opts) => evidence(ctx, new Date(today - whole(opts.days ?? 14, 'days', 1, 3650) * DAY), today)],
+  ['add', (ctx, today, opts) => add(ctx, today, opts)],
+  ['check', (ctx, today, opts) => check(ctx, today, { id: opts.id, all: opts.all })],
+  ['status', (ctx, today, opts) => status(ctx, today, opts.within === undefined ? {} : { within: whole(opts.within, 'within', 1, 365) })],
+  ['resolve', (ctx, today, opts) => resolve(ctx, opts.id, opts.status, { today, reason: opts.reason })],
+  ['decline', (ctx, today, opts) => decline(ctx, today, opts)],
+  ['lessons', (ctx) => lessons(ctx)],
+  ['list', (ctx) => loadLedger(ctx.repo).entries],
+  ['log', (ctx, today, opts) => log(ctx, { limit: opts.limit, command: opts.command })],
+]);
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const repo = opts.repo ?? '.';
   const ctx = { repo, sources: context(repo), agent: checkAgent(opts.agent) };
   const today = opts.today ? new Date(opts.today) : new Date();
   if (Number.isNaN(+today)) throw new Error('--today must be a date such as 2026-11-30');
-  const command = opts._[0];
-  let out;
-  if (command === 'setup') out = setup(ctx, today, { disable: opts.disable, enable: opts.enable, share: opts.share, unshare: opts.unshare });
-  else if (command === 'disclosure') out = disclosure(ctx);
-  else if (command === 'evidence') out = evidence(ctx, new Date(today - whole(opts.days ?? 14, 'days', 1, 3650) * DAY), today);
-  else if (command === 'add') out = add(ctx, today, opts);
-  else if (command === 'check') out = check(ctx, today, { id: opts.id, all: opts.all });
-  else if (command === 'status') out = status(ctx, today, opts.within === undefined ? {} : { within: whole(opts.within, 'within', 1, 365) });
-  else if (command === 'resolve') out = resolve(ctx, opts.id, opts.status, { today, reason: opts.reason });
-  else if (command === 'decline') out = decline(ctx, today, opts);
-  else if (command === 'lessons') out = lessons(ctx);
-  else if (command === 'list') out = loadLedger(repo).entries;
-  else if (command === 'log') out = log(ctx, { limit: opts.limit, command: opts.command });
-  else {
+  const run = COMMANDS.get(opts._[0]);
+  if (!run) {
     console.error('Usage: ledger.mjs <setup|disclosure|evidence|add|decline|check|status|lessons|resolve|list|log> [--repo .] [--days 14] [--today YYYY-MM-DD]');
     process.exit(2);
   }
-  console.log(JSON.stringify(out, null, 2));
+  console.log(JSON.stringify(run(ctx, today, opts), null, 2));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
