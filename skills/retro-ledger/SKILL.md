@@ -160,9 +160,11 @@ Pick the signal from this table:
 | `transcript` | Sessions, from every source in use, where something the user typed matches a pattern | `--pattern` (required) |
 | `manual` | Nothing | |
 
-`--path` takes a glob such as `src/**`. Choose a pattern that matches the evidence you found. If it matches nothing in the last 30 days the change will come back `untestable`, so warn the user before recording it.
+`--path` takes a glob of up to 200 characters, such as `src/**`. Choose a pattern that matches the evidence you found. If it matches nothing in the last 30 days the change will come back `untestable`, so warn the user before recording it.
 
 Keep patterns simple: plain words, `\b`, `^`, `|` and up to two repeated parts such as `.*`. `add` refuses a pattern that repeats a group containing a repeat or a `|` (such as `(a+)+`), uses a back-reference, or has more than two repeated parts or four optional ones, because such patterns can take minutes to match.
+
+It also limits what those parts cost together. Two `.*` use the whole allowance, so a pattern that has two can't have a `|` or an optional part as well: `fix.*lint.*error` is accepted, and `fix.*lint.*errors?` and `(fix|repair).*lint.*error` are refused. A pattern can match anywhere in the text, so leave out a `.*` at either end and an optional last letter. Write `typo|spelling` for `^.*(typo|spelling).*$`, and `fix.*lint.*error` for `fix.*lint.*errors?`.
 
 A value that starts with `--` has to be written as `--name=value`, for example `--summary="--force pushes need a review"`.
 

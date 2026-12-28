@@ -447,6 +447,15 @@ test('ordinary patterns with alternatives and repeats are still accepted', () =>
   assert.throws(() => checkPattern(anyOneOf(10).repeat(3) + '(?:a|b)'), /more than 1,000 ways/);
 });
 
+test('the patterns SKILL.md gives as examples are accepted or refused as it says', () => {
+  const skill = fs.readFileSync(new URL('../skills/retro-ledger/SKILL.md', import.meta.url), 'utf8');
+  const accepted = ['fix.*lint.*error', 'typo|spelling'];
+  const refused = ['fix.*lint.*errors?', '(fix|repair).*lint.*error', '^.*(typo|spelling).*$'];
+  for (const pattern of [...accepted, ...refused]) assert.ok(skill.includes(`\`${pattern}\``), pattern);
+  for (const pattern of accepted) assert.doesNotThrow(() => checkPattern(pattern), pattern);
+  for (const pattern of refused) assert.throws(() => checkPattern(pattern), /combines too many/, pattern);
+});
+
 test('a planted row of alternatives is unavailable, and status and check answer quickly', () => {
   const repo = history();
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'a'.repeat(48), '--date', '2026-11-25T12:00:00Z');
