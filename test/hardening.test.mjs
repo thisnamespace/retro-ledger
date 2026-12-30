@@ -613,44 +613,56 @@ test('on Windows, git is started outside the repository and found through absolu
   assert.equal(start(undefined).env.PATH, '');
 });
 
+// A repository whose ledger has one entry to count, and the two ways Windows could find a program in its root:
+// through the current folder, or, with that step switched off, through a relative PATH entry.
+function besideRepo() {
+  const repo = history();
+  add(ctxFor(repo), at('2026-11-01'), { friction: 'Typos needed follow-up commits', file: 'CLAUDE.md', summary: 'Spell check first', signal: 'commit-message', pattern: 'typo' });
+  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:path|nodefaultcurrentdirectoryinexepath)$/i.test(key)));
+  base.RETRO_LEDGER_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-home-'));
+  return {
+    repo,
+    environments: {
+      'the current folder': { ...base, PATH: process.env.PATH },
+      'a relative PATH entry': { ...base, PATH: `.${path.delimiter}${process.env.PATH}`, NoDefaultCurrentDirectoryInExePath: '1' },
+    },
+  };
+}
+
+function runNode(repo, env, label, args) {
+  const run = spawnSync(process.execPath, args, { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, `${label}: ${run.stderr}`);
+  return run.stdout;
+}
+
+// If a stand-in ran instead of git, setup would report 'not-found' and status 'unavailable', and both would still exit 0.
+function assertGitRead(repo, env, label) {
+  const { git: found } = JSON.parse(runNode(repo, env, label, [SCRIPT, 'setup', '--today', '2026-11-29']));
+  assert.deepEqual(found, { status: 'ready', commitsLast30Days: 13 }, label);
+  const { current } = JSON.parse(runNode(repo, env, label, [SCRIPT, 'status', '--today', '2026-11-29'])).entries[0];
+  assert.deepEqual(current.after, { count: 1, total: 12, unit: 'commits' }, label);
+  assert.equal(current.verdict, 'helped', label);
+}
+
+test('setup and status read the git history of the folder they are started in', () => {
+  const { repo, environments } = besideRepo();
+  for (const [found, env] of Object.entries(environments)) assertGitRead(repo, env, found);
+});
+
 const windowsOnly = { skip: process.platform !== 'win32' && 'only Windows looks for a program in the current folder' };
 
 test('a git.exe or git.com in the repository is not run in place of the git on the PATH', windowsOnly, (t) => {
-  const repo = history();
-  add(ctxFor(repo), at('2026-11-01'), { friction: 'Typos needed follow-up commits', file: 'CLAUDE.md', summary: 'Spell check first', signal: 'commit-message', pattern: 'typo' });
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-home-'));
-  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:path|nodefaultcurrentdirectoryinexepath)$/i.test(key)));
-  const environments = {
-    'the current folder': { ...base, PATH: process.env.PATH, RETRO_LEDGER_HOME: home },
-    'a relative PATH entry': { ...base, PATH: `.${path.delimiter}${process.env.PATH}`, RETRO_LEDGER_HOME: home, NoDefaultCurrentDirectoryInExePath: '1' },
-  };
-  const planted = ['git.exe', 'git.com'];
-  t.after(() => {
-    for (const name of planted) {
-      // Each copy is as large as Node itself. Windows can hold a program open just after it ends, and a leftover copy is no reason to fail.
-      try { fs.rmSync(path.join(repo, name), { force: true }); } catch { /* left in the temporary folder */ }
-    }
-  });
+  const { repo, environments } = besideRepo();
+  // Each copy is as large as Node itself. Windows can hold a program open just after it ends, and a leftover copy is no reason to fail.
+  t.after(() => { for (const name of ['git.exe', 'git.com']) try { fs.rmSync(path.join(repo, name), { force: true }); } catch { /* left in the temporary folder */ } });
   // The stand-in is Node itself. .com is tried before .exe, so the second round runs git.com.
-  for (const name of planted) {
+  for (const name of ['git.exe', 'git.com']) {
     fs.copyFileSync(process.execPath, path.join(repo, name));
     for (const [found, env] of Object.entries(environments)) {
-      const label = `${name}, through ${found}`;
-      const node = (...args) => {
-        const run = spawnSync(process.execPath, args, { cwd: repo, env, encoding: 'utf8' });
-        assert.equal(run.status, 0, `${label}: ${run.stderr}`);
-        return run.stdout;
-      };
       // First, that a plain call from this folder does run the stand-in. Without that, the rest would show nothing.
-      const control = node('-p', "require('node:child_process').execFileSync('git', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim()");
-      assert.equal(path.basename(control.trim()).toLowerCase(), name, label);
-
-      // With the stand-in, setup reports 'not-found' and status 'unavailable', and both still exit 0.
-      const { git: history30 } = JSON.parse(node(SCRIPT, 'setup', '--today', '2026-11-29'));
-      assert.deepEqual(history30, { status: 'ready', commitsLast30Days: 13 }, label);
-      const { current } = JSON.parse(node(SCRIPT, 'status', '--today', '2026-11-29')).entries[0];
-      assert.deepEqual(current.after, { count: 1, total: 12, unit: 'commits' }, label);
-      assert.equal(current.verdict, 'helped', label);
+      const control = runNode(repo, env, found, ['-p', "require('node:child_process').execFileSync('git', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim()"]);
+      assert.equal(path.basename(control.trim()).toLowerCase(), name, found);
+      assertGitRead(repo, env, `${name}, through ${found}`);
     }
   }
 });
