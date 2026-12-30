@@ -11,6 +11,7 @@ import {
   checkPattern, globToRegExp, gitCommits, redact, CORRECTION, OPTIONS,
 } from '../skills/retro-ledger/scripts/ledger.mjs';
 import { status, measure, pathMatcher } from '../skills/retro-ledger/scripts/ledger.mjs';
+import { gitStart } from '../skills/retro-ledger/scripts/ledger.mjs';
 import { detect } from '../skills/retro-ledger/scripts/sources.mjs';
 import { SCRIPT, at, history, ctxFor, claudeHome, copilotHome, write } from './helpers.mjs';
 
@@ -594,4 +595,62 @@ test('paths and patterns share one 2-second budget', () => {
   assert.equal(measured(message, 110).total, 12);
   assert.throws(() => measured({ ...message, path: 'src/**' }, 110), { message: 'The pattern "typo" took longer than 2 seconds to count. Record the change again with a simpler pattern.' });
   assert.throws(() => measured(revert, 1100), { message: 'The path "src/**" took longer than 2 seconds to count. Record the change again with a simpler path.' });
+});
+
+test('on Windows, git is started outside the repository and found through absolute PATH entries only', () => {
+  for (const platform of ['linux', 'darwin']) assert.deepEqual(gitStart('.', { platform, env: { PATH: '.:/usr/bin' }, execPath: '/usr/bin/node' }), { repo: '.' });
+
+  const start = (PATH) => gitStart('.', { platform: 'win32', env: { PATH, LANG: 'C' }, execPath: 'C:\\node\\node.exe' });
+  const kept = ['C:\\Git\\cmd', 'd:/tools', '\\\\server\\share', '"C:\\a;b"', "'C:\\c;.;d'", '"C:\\Program Files\\Git\\cmd"', 'C:\\'];
+  const dropped = ['.', '', '..', 'D:', 'D:bin', 'tools', '.\\tools', '\\tools', '/tools', '\\\\', '"."', '"tools;C:\\x"', '"\\\\"', '%X%\\y'];
+  const mixed = dropped.flatMap((entry, i) => [entry, kept[i % kept.length]]);
+  const { repo, cwd, env } = start(mixed.join(';'));
+  assert.ok(path.win32.isAbsolute(repo), repo);
+  assert.equal(cwd, 'C:\\node');
+  assert.deepEqual(env, { PATH: [...kept, ...kept].join(';'), LANG: 'C' });
+  for (const entry of dropped) assert.equal(start(entry).env.PATH, '', entry);
+  // An empty PATH, not a missing one: without one, Windows would use this process's own.
+  assert.equal(start(undefined).env.PATH, '');
+});
+
+const windowsOnly = { skip: process.platform !== 'win32' && 'only Windows looks for a program in the current folder' };
+
+test('a git.exe or git.com in the repository is not run in place of the git on the PATH', windowsOnly, (t) => {
+  const repo = history();
+  add(ctxFor(repo), at('2026-11-01'), { friction: 'Typos needed follow-up commits', file: 'CLAUDE.md', summary: 'Spell check first', signal: 'commit-message', pattern: 'typo' });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-ledger-home-'));
+  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:path|nodefaultcurrentdirectoryinexepath)$/i.test(key)));
+  const environments = {
+    'the current folder': { ...base, PATH: process.env.PATH, RETRO_LEDGER_HOME: home },
+    'a relative PATH entry': { ...base, PATH: `.${path.delimiter}${process.env.PATH}`, RETRO_LEDGER_HOME: home, NoDefaultCurrentDirectoryInExePath: '1' },
+  };
+  const planted = ['git.exe', 'git.com'];
+  t.after(() => {
+    for (const name of planted) {
+      // Each copy is as large as Node itself. Windows can hold a program open just after it ends, and a leftover copy is no reason to fail.
+      try { fs.rmSync(path.join(repo, name), { force: true }); } catch { /* left in the temporary folder */ }
+    }
+  });
+  // The stand-in is Node itself. .com is tried before .exe, so the second round runs git.com.
+  for (const name of planted) {
+    fs.copyFileSync(process.execPath, path.join(repo, name));
+    for (const [found, env] of Object.entries(environments)) {
+      const label = `${name}, through ${found}`;
+      const node = (...args) => {
+        const run = spawnSync(process.execPath, args, { cwd: repo, env, encoding: 'utf8' });
+        assert.equal(run.status, 0, `${label}: ${run.stderr}`);
+        return run.stdout;
+      };
+      // First, that a plain call from this folder does run the stand-in. Without that, the rest would show nothing.
+      const control = node('-p', "require('node:child_process').execFileSync('git', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim()");
+      assert.equal(path.basename(control.trim()).toLowerCase(), name, label);
+
+      // With the stand-in, setup reports 'not-found' and status 'unavailable', and both still exit 0.
+      const { git: history30 } = JSON.parse(node(SCRIPT, 'setup', '--today', '2026-11-29'));
+      assert.deepEqual(history30, { status: 'ready', commitsLast30Days: 13 }, label);
+      const { current } = JSON.parse(node(SCRIPT, 'status', '--today', '2026-11-29')).entries[0];
+      assert.deepEqual(current.after, { count: 1, total: 12, unit: 'commits' }, label);
+      assert.equal(current.verdict, 'helped', label);
+    }
+  }
 });
