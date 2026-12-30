@@ -6,8 +6,10 @@
 //
 // What this program does, in full (test/privacy.test.mjs enforces each line):
 //   network   none. No network module is imported and nothing is fetched.
-//   runs      one program, `git log`, which only reads. A second, `deja`, is
-//             run only if the user installed it and enabled that source.
+//   runs      one program, `git log`, which only reads. On Windows, git is
+//             looked up through the absolute entries in PATH only, never in the
+//             repository. A second, `deja`, is run only if the user installed
+//             it and enabled that source.
 //   reads     this repository's git history, .retro/, the files named in the
 //             ledger (to find each rule's line), the playbook shipped beside
 //             this script, its own folder for this repository in the user's
@@ -307,8 +309,29 @@ export function pathMatcher(glob, spend = () => {}) {
 
 const touches = (commit, pathRe) => !pathRe || commit.files.some((f) => pathRe.test(f));
 
+// On Windows, a program given by name alone is looked for in the folder it is
+// started in, then in each PATH entry, and an entry such as `.` or `D:bin` is
+// read relative to that folder. A repository could commit a git.exe or git.com
+// there. So on Windows git starts in Node's own folder, which is then the one
+// looked in first, with only the absolute entries of PATH. -C gets an absolute
+// path because git starts elsewhere. An entry in quotes can hold a semicolon, so
+// it is kept whole.
+const ABSOLUTE_ENTRY = /^["']?(?:[a-z]:[\\/]|[\\/]{2}[^\\/"'])/i;
+export function gitStart(repo, { platform, env, execPath } = process) {
+  if (platform !== 'win32') return { repo };
+  const entries = (env.PATH ?? '').match(/(?:"[^"]*"|'[^']*')?[^;]*/g);
+  return {
+    repo: path.win32.resolve(repo),
+    cwd: path.win32.dirname(execPath),
+    env: { ...env, PATH: entries.filter((entry) => ABSOLUTE_ENTRY.test(entry)).join(';') },
+  };
+}
+
 // The one program the scripts run on the repository: `git log`, which only reads.
-const gitLog = (repo, args) => execFileSync('git', ['-C', repo, 'log', ...args], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] });
+const gitLog = (folder, args) => {
+  const { repo, ...where } = gitStart(folder);
+  return execFileSync('git', ['-C', repo, 'log', ...args], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], ...where });
+};
 
 // Commits are placed by author date, which a rebase keeps, so rebasing does not
 // move a commit from before a change to after it. git's --since filters by
